@@ -30,6 +30,13 @@ jobs:
         id: p
         run: echo "dir=$(dirname "$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)")" >> "$GITHUB_OUTPUT"
 
+      - name: Give Gradle more memory
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: |
+          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC" >> gradle.properties
+          echo "kotlin.daemon.jvmargs=-Xmx3g" >> gradle.properties
+          echo "org.gradle.workers.max=2" >> gradle.properties
+
       - name: Build debug APK
         working-directory: ${{ steps.p.outputs.dir }}
         run: gradle assembleDebug --no-daemon
