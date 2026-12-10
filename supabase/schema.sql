@@ -15,6 +15,7 @@ create table if not exists public.members (
   joined_at timestamptz not null default now(),
   primary key (household_id, user_id)
 );
+create index if not exists members_user_idx on public.members (user_id);
 
 -- One JSON document per kind of data: items, shopping, favourites, plan, feedback, settings.
 create table if not exists public.household_data (
@@ -36,7 +37,7 @@ create trigger household_data_touch before insert or update on public.household_
 -- Row level security: you only ever see your own household.
 create or replace function public.is_member(h uuid) returns boolean
   language sql stable security definer set search_path = public as $$
-  select exists (select 1 from members where household_id = h and user_id = auth.uid())
+  select exists (select 1 from members where household_id = h and user_id = (select auth.uid()))
 $$;
 
 alter table public.households enable row level security;
@@ -44,11 +45,11 @@ alter table public.members enable row level security;
 alter table public.household_data enable row level security;
 
 drop policy if exists "members see household" on public.households;
-create policy "members see household" on public.households for select using (public.is_member(id));
+create policy "members see household" on public.households for select to authenticated using (public.is_member(id));
 drop policy if exists "members see members" on public.members;
-create policy "members see members" on public.members for select using (public.is_member(household_id));
+create policy "members see members" on public.members for select to authenticated using (public.is_member(household_id));
 drop policy if exists "members use data" on public.household_data;
-create policy "members use data" on public.household_data for all
+create policy "members use data" on public.household_data for all to authenticated
   using (public.is_member(household_id)) with check (public.is_member(household_id));
 
 -- A person belongs to one household at a time.
@@ -90,7 +91,7 @@ create or replace function public.my_household()
   limit 1
 $$;
 
-revoke all on function public.create_household(text), public.join_household(text), public.leave_household(), public.my_household() from public, anon;
-grant execute on function public.create_household(text), public.join_household(text), public.leave_household(), public.my_household() to authenticated;
+revoke all on function public.create_household(text), public.join_household(text), public.leave_household(), public.my_household(), public.is_member(uuid) from public, anon;
+grant execute on function public.create_household(text), public.join_household(text), public.leave_household(), public.my_household(), public.is_member(uuid) to authenticated;
 grant select, insert, update, delete on public.household_data to authenticated;
 grant select on public.households, public.members to authenticated;

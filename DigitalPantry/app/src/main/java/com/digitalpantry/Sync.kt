@@ -20,8 +20,9 @@ import java.net.URL
 
 /** The household's Supabase project. Filled in once the project exists; can also be set in Settings. */
 object SupaConfig {
-    const val URL = ""
-    const val KEY = ""
+    const val URL = "https://vjkifijbugvlbatwejrt.supabase.co"
+    // Public "anon" key: safe to ship, row level security keeps each household's data private.
+    const val KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZqa2lmaWpidWd2bGJhdHdlanJ0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MjgyMzEsImV4cCI6MjExMjUwNDIzMX0._vGM-Xxj7-Iu76cQXF4thHz85r4VHA5apX-8OvGtKqo"
 }
 
 class SyncException(msg: String) : Exception(msg)
