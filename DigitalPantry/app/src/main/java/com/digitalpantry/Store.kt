@@ -29,9 +29,8 @@ class Store(ctx: Context) {
         private set
     var theme by mutableStateOf(p.getInt("theme", 0))
         private set
-    var model: String
-        get() = p.getString("model", "") ?: ""
-        set(v) { p.edit().putString("model", v).apply() }
+    fun pref(k: String): String = p.getString(k, "") ?: ""
+    fun setPref(k: String, v: String) = p.edit().putString(k, v).apply()
 
     init {
         load("items") { items += Item.from(it) }
@@ -90,6 +89,16 @@ class Store(ctx: Context) {
 
     fun setSuggestions(list: List<Recipe>) { suggestions.clear(); suggestions += list; saveSuggestions() }
     fun setPlan(list: List<Recipe>) { plan.clear(); plan += list; savePlan() }
+    fun addSuggestion(r: Recipe) { suggestions += r; saveSuggestions() }
+    fun addToPlan(r: Recipe) { plan += r; savePlan() }
+
+    /** Saves a recipe's method once it has been written, wherever the recipe lives. */
+    fun saveSteps(id: String, steps: List<String>) {
+        val a = suggestions.indexOfFirst { it.id == id }
+        if (a >= 0) { suggestions[a] = suggestions[a].copy(steps = steps); saveSuggestions() }
+        val b = plan.indexOfFirst { it.id == id }
+        if (b >= 0) { plan[b] = plan[b].copy(steps = steps); savePlan() }
+    }
 
     fun rating(title: String): Boolean? = feedback.firstOrNull { it.title.equals(title, true) }?.liked
 

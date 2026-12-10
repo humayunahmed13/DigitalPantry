@@ -67,7 +67,7 @@ fun App(s: Store) {
     }
 
     if (adding) AddFlow(s) { adding = false }
-    open?.let { r -> RecipePopup(s, r, onClose = { open = null }, onCook = { open = null; cooking = r }) }
+    open?.let { r -> RecipePopup(s, r, onClose = { open = null }, onCook = { full -> open = null; cooking = full }) }
     cooking?.let { r -> CookMode(s, r) { cooking = null } }
 }
 

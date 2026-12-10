@@ -33,8 +33,9 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
 
     fun suggest() {
         busy = true
+        s.setSuggestions(emptyList())
         scope.launch {
-            try { s.setSuggestions(Gemini.suggest(s)) } catch (e: Exception) {
+            try { Gemini.suggest(s) { s.addSuggestion(it) } } catch (e: Exception) {
                 Toast.makeText(ctx, e.message ?: "Something went wrong", Toast.LENGTH_LONG).show()
             }
             busy = false
@@ -80,12 +81,12 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
                 )
             }
         }
-        if (busy) item { Loading("Looking through your pantry…") }
-        else if (s.items.isNotEmpty()) {
-            if (s.apiKey.isNotBlank() && list.isEmpty()) item {
+        if (s.items.isNotEmpty()) {
+            if (s.apiKey.isNotBlank() && list.isEmpty() && !busy) item {
                 Text("Tap the button and I'll suggest a few dishes.", color = pal.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp))
             }
             items(list, key = { it.id }) { r -> RecipeCard(s, r, ai = s.apiKey.isNotBlank()) { onOpen(r) } }
+            if (busy) item { Loading(if (list.isEmpty()) "Looking through your pantry…" else "More coming…") }
         }
     }
 }
@@ -154,7 +155,22 @@ fun RecipeCard(s: Store, r: Recipe, ai: Boolean, dayTag: String? = null, onClick
 
 /** Full recipe: nutrition, ingredients, steps, rating and "start cooking". */
 @Composable
-fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: () -> Unit) {
+fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: (Recipe) -> Unit) {
+    val ctx = LocalContext.current
+    var steps by remember(r.id) { mutableStateOf(r.steps) }
+    var failed by remember(r.id) { mutableStateOf(false) }
+    // AI recipes arrive as cards; the method is written when the recipe is opened.
+    LaunchedEffect(r.id, failed) {
+        if (steps.isEmpty() && !failed) {
+            try {
+                val m = Gemini.method(s, r); steps = m; s.saveSteps(r.id, m)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = true; Toast.makeText(ctx, e.message ?: "Couldn't get the method", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     Popup(onClose) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             EmojiBadge(r.emoji, 60.dp, pal.pop)
@@ -184,7 +200,14 @@ fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: () -> Unit) {
             }
         }
         Text("Method", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
-        r.steps.forEachIndexed { i, step ->
+        if (steps.isEmpty()) {
+            if (failed) OutlineButton("Try again", { failed = false }, small = true, icon = Icons.Rounded.Refresh)
+            else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = pal.accent, strokeWidth = 3.dp)
+                Text("Writing the method…", color = pal.muted)
+            }
+        }
+        steps.forEachIndexed { i, step ->
             Row {
                 Box(Modifier.size(26.dp).clip(CircleShape).background(pal.ink), contentAlignment = Alignment.Center) {
                     Text("${i + 1}", color = pal.bg, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
@@ -195,7 +218,7 @@ fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!r.id.startsWith("s-")) Thumbs(s, r, onDislike = onClose)
             Spacer(Modifier.weight(1f))
-            PopButton("Start cooking", onCook, icon = Icons.Rounded.Restaurant)
+            PopButton("Start cooking", { onCook(r.copy(steps = steps)) }, icon = Icons.Rounded.Restaurant, enabled = steps.isNotEmpty())
         }
     }
 }

@@ -133,8 +133,9 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
 
     fun plan() {
         busy = true
+        s.setPlan(emptyList())
         scope.launch {
-            try { s.setPlan(Gemini.planWeek(s)) } catch (e: Exception) {
+            try { Gemini.planWeek(s) { s.addToPlan(it) } } catch (e: Exception) {
                 Toast.makeText(ctx, e.message ?: "Something went wrong", Toast.LENGTH_LONG).show()
             }
             busy = false
@@ -170,14 +171,15 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
                     { if (!busy) plan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.CalendarMonth, enabled = !busy,
                 )
             }
-            if (busy) item { Loading("Planning seven dinners…") }
+            if (busy && week.isEmpty()) item { Loading("Planning seven dinners…") }
             else if (week.isEmpty()) item {
                 Empty("🍲", "No plan yet", "I'll use what's going off first and keep the shopping list short.")
             } else {
                 items(week, key = { it.id }) { r ->
                     RecipeCard(s, r, ai = true, dayTag = if (r.day == t) "Tonight" else dayLabel(r.day)) { onOpen(r) }
                 }
-                if (toBuy.isNotEmpty()) item {
+                if (busy) item { Loading("Planning the rest of the week…") }
+                if (toBuy.isNotEmpty() && !busy) item {
                     Sticker(Modifier.fillMaxWidth(), bg = pal.pop) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("🛒 To buy this week", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = Color(0xFF15172B))

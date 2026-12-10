@@ -17,32 +17,52 @@ import java.util.Locale
 class AiException(msg: String) : Exception(msg)
 
 object Gemini {
-    /** Tried in order; the first that works is remembered. "flash-latest" follows Google's newest Flash model. */
-    private val MODELS = listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash")
+    /**
+     * FAST reads receipts and writes methods: Flash-Lite with minimal thinking.
+     * SMART invents recipes and plans: Flash with low thinking.
+     * Models are tried in order and the first that works is remembered.
+     */
+    enum class Kind(val models: List<String>, val thinking: String) {
+        FAST(listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash"), "minimal"),
+        SMART(listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash"), "low"),
+    }
 
-    private suspend fun call(s: Store, prompt: String, imageB64: String? = null): JSONObject = withContext(Dispatchers.IO) {
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
+     * Sends a prompt and returns Gemini's text. With [onText], the answer is streamed and each new
+     * piece of text is passed to it as it arrives (on a background thread).
+     */
+    private suspend fun ask(
+        s: Store, kind: Kind, prompt: String, json: Boolean,
+        imageB64: String? = null, onText: ((String) -> Unit)? = null,
+    ): String = withContext(Dispatchers.IO) {
         if (s.apiKey.isBlank()) throw AiException("Add your Gemini key in Settings first.")
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (imageB64 != null) parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", imageB64)))
-        // Low thinking keeps answers fast; models that don't accept it get a plain request instead.
-        fun body(fast: Boolean): String {
-            val cfg = JSONObject().put("responseMimeType", "application/json").put("temperature", 0.6)
-            if (fast) cfg.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        fun body(think: String?): String {
+            val cfg = JSONObject().put("temperature", 0.6)
+            if (json) cfg.put("responseMimeType", "application/json")
+            if (think != null) cfg.put("thinkingConfig", JSONObject().put("thinkingLevel", think))
             return JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-                .put("generationConfig", cfg)
-                .toString()
+                .put("generationConfig", cfg).toString()
         }
-        val order = (listOf(s.model) + MODELS).filter { it.isNotBlank() }.distinct()
+        val remembered = s.pref("model_" + kind.name)
+        val order = (listOf(remembered) + kind.models).filter { it.isNotBlank() }.distinct()
         var last: Exception = AiException("No model answered.")
         for (m in order) {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent"
-            var (code, text) = post(url, s.apiKey, body(true))
-            if (code == 400 && !text.contains("API key", true)) {
-                val retry = post(url, s.apiKey, body(false)); code = retry.first; text = retry.second
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$m:" +
+                (if (onText != null) "streamGenerateContent?alt=sse" else "generateContent")
+            // Try the fast thinking setting first, then "low", then the model's default.
+            var res: Pair<Int, String> = 0 to ""
+            for (think in listOf(kind.thinking, "low", null).distinct()) {
+                res = post(url, s.apiKey, body(think), onText)
+                if (!(res.first == 400 && !res.second.contains("API key", true))) break
             }
+            val (code, text) = res
             when {
-                code == 200 -> { s.model = m; return@withContext parse(text) }
+                code == 200 -> { s.setPref("model_" + kind.name, m); return@withContext text }
                 code == 404 -> { last = AiException("Model $m not found"); continue }
                 code == 400 && text.contains("API key", true) -> throw AiException("That Gemini key isn't valid. Check it in Settings.")
                 code == 403 -> throw AiException("Gemini refused the key (403). Make sure the Generative Language API is enabled for it.")
@@ -54,21 +74,31 @@ object Gemini {
         throw last
     }
 
-    private fun post(url: String, key: String, body: String): Pair<Int, String> {
+    /** Returns the HTTP code and, on success, the answer text (already pulled out of Gemini's response). */
+    private fun post(url: String, key: String, body: String, onText: ((String) -> Unit)?): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 20_000
-            c.readTimeout = 75_000
+            c.readTimeout = 60_000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("x-goog-api-key", key)
             c.outputStream.use { it.write(body.toByteArray()) }
             val code = c.responseCode
-            val stream = if (code in 200..299) c.inputStream else c.errorStream
-            return code to (stream?.bufferedReader()?.use { it.readText() } ?: "")
+            if (code !in 200..299) return code to (c.errorStream?.bufferedReader()?.use { it.readText() } ?: "")
+            if (onText == null) return code to answerText(c.inputStream.bufferedReader().use { it.readText() })
+            val all = StringBuilder()
+            c.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    if (!line.startsWith("data:")) return@forEach
+                    val piece = runCatching { answerText(line.removePrefix("data:").trim()) }.getOrDefault("")
+                    if (piece.isNotEmpty()) { all.append(piece); onText(piece) }
+                }
+            }
+            return code to all.toString()
         } catch (e: java.net.SocketTimeoutException) {
-            throw AiException("Gemini took too long to answer. Try again, or use a closer, flatter photo.")
+            throw AiException("Gemini took too long to answer. Try again.")
         } catch (e: java.io.IOException) {
             throw AiException("Couldn't reach Gemini. Check your internet connection.")
         } finally {
@@ -79,20 +109,45 @@ object Gemini {
     private fun errorMessage(text: String) =
         runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(200))
 
-    private fun parse(text: String): JSONObject {
-        val res = JSONObject(text)
-        val parts = res.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-        val out = parts.objects().filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }.trim()
-        if (out.isEmpty()) throw AiException("Gemini sent an empty answer. Try again.")
-        val clean = out.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    /** Pulls the visible text (not the hidden thinking) out of one Gemini response. */
+    private fun answerText(raw: String): String {
+        val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+        return parts.objects().filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
+    }
+
+    private fun parseJson(out: String): JSONObject {
+        val clean = out.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        if (clean.isEmpty()) throw AiException("Gemini sent an empty answer. Try again.")
         return runCatching { JSONObject(clean) }.getOrElse {
             runCatching { JSONObject().put("items", JSONArray(clean)) }.getOrElse { throw AiException("Gemini's answer couldn't be read. Try again.") }
         }
     }
 
+    /** Streams one JSON object per line and hands each finished one to [onObject] on the main thread. */
+    private suspend fun streamLines(s: Store, kind: Kind, prompt: String, onObject: (JSONObject) -> Unit): Int {
+        val buf = StringBuilder()
+        var count = 0
+        fun flush(all: Boolean) {
+            while (true) {
+                val nl = buf.indexOf("\n")
+                if (nl < 0 && !all) return
+                val line = if (nl < 0) buf.toString() else buf.substring(0, nl)
+                buf.delete(0, if (nl < 0) buf.length else nl + 1)
+                val t = line.trim().trimEnd(',').removePrefix("```json").removePrefix("```").trim()
+                if (t.startsWith("{") && t.endsWith("}")) {
+                    runCatching { JSONObject(t) }.getOrNull()?.let { o -> count++; main.post { onObject(o) } }
+                }
+                if (nl < 0) return
+            }
+        }
+        ask(s, kind, prompt, json = false) { piece -> synchronized(buf) { buf.append(piece); flush(false) } }
+        synchronized(buf) { flush(true) }
+        return count
+    }
+
     suspend fun test(s: Store): String {
-        call(s, "Reply with {\"ok\":true}")
-        return s.model
+        ask(s, Kind.SMART, "Reply with {\"ok\":true}", json = true)
+        return s.pref("model_SMART")
     }
 
     // ---------- Receipts ----------
@@ -116,7 +171,7 @@ object Gemini {
             category must be one of: ${CATEGORIES.joinToString(", ")}.
             shelfLifeDays = typical days until it should be used if stored properly. healthScore 0-100 (fresh veg ~95, sweets ~10).
         """.trimIndent()
-        val res = call(s, prompt, img)
+        val res = parseJson(ask(s, Kind.FAST, prompt, json = true, imageB64 = img))
         return res.optJSONArray("items").objects().mapNotNull { o ->
             val name = o.optString("name").trim()
             if (name.isEmpty()) return@mapNotNull null
@@ -177,61 +232,77 @@ object Gemini {
         """.trimIndent()
     }
 
-    private val RECIPE_JSON = """
-        {"recipes":[{"title":"","emoji":"🍝","minutes":25,"servings":2,"why":"one short friendly line on why this suits them",
-        "tags":["quick"],"nutrition":{"kcal":520,"protein":32,"carbs":48,"fat":18},
-        "ingredients":[{"name":"Butter","amount":30,"unit":"g","pantryId":123}],
-        "steps":["Short clear step."]}]}
-        Rules: nutrition is per serving. unit is g, ml or pcs. pantryId is the id of the pantry item the ingredient
-        comes from, or null if the user must buy it. Amounts are what the recipe uses (not more than the pantry holds).
-        Steps are short and clear for a home cook, 4-8 steps.
+    private val CARD_LINE = """
+        Write each recipe as ONE line of compact JSON, one recipe per line, nothing else (no array, no markdown, no blank lines):
+        {"title":"","emoji":"🍝","minutes":25,"servings":2,"why":"one short friendly line on why it suits them","tags":["quick"],"nutrition":{"kcal":520,"protein":32,"carbs":48,"fat":18},"ingredients":[{"name":"Butter","amount":30,"unit":"g","pantryId":123}]}
+        Rules: nutrition is per serving. unit is g, ml or pcs. pantryId is the id of the pantry item the ingredient comes
+        from, or null if the user must buy it. Amounts are what the recipe uses (never more than the pantry holds).
+        Do not include the method.
     """.trimIndent()
 
-    suspend fun suggest(s: Store): List<Recipe> {
+    /** Streams recipe cards; [onRecipe] is called on the main thread as each one arrives. */
+    suspend fun suggest(s: Store, onRecipe: (Recipe) -> Unit) {
         val prompt = """
             You are a friendly home-cooking assistant. Suggest 6 recipes the user can cook now.
             ${context(s)}
             Build each recipe mainly from the pantry, using items that expire soonest first.
             At most 2 ingredients per recipe may be missing from the pantry (common cheap ones only). Staples are free to use.
             Vary the dishes (different cuisines and meal types). Don't repeat recipes they disliked.
-            Answer with JSON only in this shape:
-            $RECIPE_JSON
+            $CARD_LINE
         """.trimIndent()
-        return recipes(s, call(s, prompt))
+        var i = 0
+        val n = streamLines(s, Kind.SMART, prompt) { o -> card(s, o, i++)?.let(onRecipe) }
+        if (n == 0) throw AiException("Gemini didn't return any recipes. Try again.")
     }
 
-    suspend fun planWeek(s: Store): List<Recipe> {
+    /** Streams 7 dinners, one per day starting today. */
+    suspend fun planWeek(s: Store, onRecipe: (Recipe) -> Unit) {
         val t = today()
         val days = (0 until 7).joinToString(", ") { dayLabel(t + it) }
         val prompt = """
-            You are a friendly meal planner. Plan one dinner for each of these 7 days: $days.
+            You are a friendly meal planner. Plan one dinner for each of these 7 days, in this order: $days.
             ${context(s)}
             Use pantry food before it expires (earliest first), then add easy dishes that need a few extra ingredients.
             Don't repeat the main ingredient on consecutive days. Mix quick weeknight meals with one or two treats at the weekend.
-            Answer with JSON only, exactly 7 recipes in day order, in this shape:
-            $RECIPE_JSON
+            Exactly 7 lines, in day order.
+            $CARD_LINE
         """.trimIndent()
-        return recipes(s, call(s, prompt)).take(7).mapIndexed { i, r -> r.copy(day = t + i) }
+        var i = 0
+        val n = streamLines(s, Kind.SMART, prompt) { o ->
+            if (i < 7) { val day = i; card(s, o, i++)?.let { onRecipe(it.copy(day = t + day)) } }
+        }
+        if (n == 0) throw AiException("Gemini didn't return a plan. Try again.")
     }
 
-    private fun recipes(s: Store, res: JSONObject): List<Recipe> {
-        val arr = res.optJSONArray("recipes") ?: res.optJSONArray("items")
-        val list = arr.objects().mapIndexed { i, o ->
-            val r = Recipe.from(o)
-            r.copy(
-                id = "ai-${System.currentTimeMillis()}-$i",
-                ings = r.ings.map { ing ->
-                    val norm = ing.amount?.let { Units.norm(it, ing.unit) }
-                    ing.copy(
-                        amount = norm?.first,
-                        unit = norm?.second ?: ing.unit.lowercase(Locale.UK),
-                        pantryId = ing.pantryId?.takeIf { id -> s.item(id) != null },
-                    )
-                },
-            )
-        }.filter { it.ings.isNotEmpty() && it.steps.isNotEmpty() }
-        if (list.isEmpty()) throw AiException("Gemini didn't return any recipes. Try again.")
-        return list
+    /** Writes the method for a recipe card. */
+    suspend fun method(s: Store, r: Recipe): List<String> {
+        val ings = r.ings.joinToString("; ") { it.name + (it.amount?.let { a -> " " + Units.show(a, it.unit) } ?: "") }
+        val prompt = """
+            Write the method for "${r.title}" serving ${r.servings}, ready in about ${r.minutes} minutes.
+            Ingredients: $ings. Staples available: ${s.staples}.
+            Give 4-8 short, clear steps for a home cook, mentioning ingredients by name and oven temperatures in °C.
+            Answer with JSON only: {"steps":["..."]}
+        """.trimIndent()
+        val steps = parseJson(ask(s, Kind.FAST, prompt, json = true)).optJSONArray("steps").strings()
+        if (steps.isEmpty()) throw AiException("Couldn't get the method. Try again.")
+        return steps
+    }
+
+    private fun card(s: Store, o: JSONObject, i: Int): Recipe? {
+        val r = Recipe.from(o)
+        if (r.ings.isEmpty()) return null
+        return r.copy(
+            id = "ai-${System.currentTimeMillis()}-$i",
+            steps = emptyList(),
+            ings = r.ings.map { ing ->
+                val norm = ing.amount?.let { Units.norm(it, ing.unit) }
+                ing.copy(
+                    amount = norm?.first,
+                    unit = norm?.second ?: ing.unit.lowercase(Locale.UK),
+                    pantryId = ing.pantryId?.takeIf { id -> s.item(id) != null },
+                )
+            },
+        )
     }
 }
 
