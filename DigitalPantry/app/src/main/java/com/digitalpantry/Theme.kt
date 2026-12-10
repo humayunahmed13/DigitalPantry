@@ -102,7 +102,7 @@ fun AppTheme(mode: Int, content: @Composable () -> Unit) {
             }
         }
     }
-    CompositionLocalProvider(LocalPal provides p) {
+    CompositionLocalProvider(LocalPal provides p, LocalContentColor provides p.ink) {
         MaterialTheme(colorScheme = scheme, typography = typo) {
             ProvideTextStyle(TextStyle(fontFamily = Body, color = p.ink)) { content() }
         }
