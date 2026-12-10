@@ -77,13 +77,15 @@ data class Recipe(
     val tags: List<String>,
     val why: String,
     val day: Long = 0,
+    /** In the weekly plan: how many days this meal covers. */
+    val days: Int = 1,
 ) {
     fun json(): JSONObject = JSONObject().put("id", id).put("title", title).put("emoji", emoji)
         .put("minutes", minutes).put("servings", servings)
         .put("ingredients", JSONArray(ings.map { it.json() }))
         .put("steps", JSONArray(steps))
         .put("nutrition", JSONObject().put("kcal", kcal).put("protein", protein).put("carbs", carbs).put("fat", fat))
-        .put("tags", JSONArray(tags)).put("why", why).put("day", day)
+        .put("tags", JSONArray(tags)).put("why", why).put("day", day).put("days", days)
 
     companion object {
         fun from(o: JSONObject): Recipe {
@@ -102,6 +104,7 @@ data class Recipe(
                 },
                 o.optString("why"),
                 o.optLong("day", 0),
+                o.optInt("days", 1).coerceIn(1, 7),
             )
         }
     }

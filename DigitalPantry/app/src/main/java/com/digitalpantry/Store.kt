@@ -214,6 +214,22 @@ class Store(ctx: Context) {
     fun addSuggestion(r: Recipe) { suggestions += r; saveSuggestions() }
     fun addToPlan(r: Recipe) { plan += r; savePlan() }
 
+    fun inPlan(r: Recipe) = plan.any { it.title.equals(r.title, true) }
+
+    /** Adds a recipe idea to the weekly plan (covering one day), or takes it out again. */
+    fun togglePlan(r: Recipe) {
+        if (inPlan(r)) plan.removeAll { it.title.equals(r.title, true) }
+        else plan += r.copy(id = "plan-${System.currentTimeMillis()}", day = 0, days = 1)
+        savePlan()
+    }
+
+    fun setPlanDays(id: String, n: Int) {
+        val i = plan.indexOfFirst { it.id == id }
+        if (i >= 0) { plan[i] = plan[i].copy(days = n.coerceIn(1, 7)); savePlan() }
+    }
+
+    fun removeFromPlan(id: String) { plan.removeAll { it.id == id }; savePlan() }
+
     /** Saves a recipe's method once it has been written, wherever the recipe lives. */
     fun saveSteps(id: String, steps: List<String>) {
         val a = suggestions.indexOfFirst { it.id == id }

@@ -80,7 +80,7 @@ fun App(s: Store) {
                 when (t) {
                     0 -> PantryScreen(s) { adding = true }
                     1 -> RecipesScreen(s, { open = it }, { tab = 0; adding = true }, { tab = 4 })
-                    2 -> PlanScreen(s, { open = it }, { tab = 4 })
+                    2 -> PlanScreen(s, { open = it }, { tab = 4 }, { tab = 1 })
                     3 -> ShoppingScreen(s)
                     else -> SettingsScreen(s, sync)
                 }

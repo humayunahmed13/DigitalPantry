@@ -100,7 +100,7 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Logo() }
-        item { Heading("Recipes", "Ideas from what you've got, or search anything") }
+        item { Heading("Recipe ideas", "Browse ideas, then add the ones you like to your plan") }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { Field(query, { query = it }, "Search recipes", placeholder = "e.g. chicken curry, pancakes") }
@@ -246,10 +246,22 @@ fun RecipeCard(s: Store, r: Recipe, ai: Boolean, dayTag: String? = null, onClick
             if (ai) Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!r.isMine) Thumbs(s, r)
                 Spacer(Modifier.weight(1f))
-                PopButton("Cook", onClick, small = true, icon = Icons.Rounded.Restaurant)
+                PlanButton(s, r)
             }
         }
     }
+}
+
+@Composable
+fun PlanButton(s: Store, r: Recipe) {
+    val ctx = LocalContext.current
+    val added = s.inPlan(r)
+    if (added) PopButton("In plan", {
+        s.togglePlan(r); Toast.makeText(ctx, "Removed from this week's plan", Toast.LENGTH_SHORT).show()
+    }, small = true, icon = Icons.Rounded.Check, bg = pal.up, fg = Color.White)
+    else PopButton("Add to plan", {
+        s.togglePlan(r); Toast.makeText(ctx, "Added to this week's plan 🗓️", Toast.LENGTH_SHORT).show()
+    }, small = true, icon = Icons.Rounded.CalendarMonth)
 }
 
 @Composable
@@ -341,8 +353,10 @@ fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: (Recipe) -> Un
                 },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Rounded.Share, "Share", tint = pal.muted) }
-            Spacer(Modifier.weight(1f))
-            PopButton("Start cooking", { onCook(r.copy(steps = steps)) }, icon = Icons.Rounded.Restaurant, enabled = steps.isNotEmpty())
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+            if (!r.id.startsWith("plan-")) PlanButton(s, r)
+            PopButton("Cook", { onCook(r.copy(steps = steps)) }, small = true, icon = Icons.Rounded.Restaurant, enabled = steps.isNotEmpty())
         }
     }
 }

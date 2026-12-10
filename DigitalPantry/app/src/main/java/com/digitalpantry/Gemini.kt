@@ -275,26 +275,21 @@ object Gemini {
         if (n == 0) throw AiException("No recipes found for that. Try different words.")
     }
 
-    /** Streams 7 dinners (and optionally a dessert each day), starting today. */
-    suspend fun planWeek(s: Store, desserts: Boolean, filters: Collection<String>, onRecipe: (Recipe) -> Unit) {
-        val t = today()
-        val days = (0 until 7).joinToString(", ") { "${it}=${dayLabel(t + it)}" }
-        val dessertRule = if (desserts) "Also add one simple dessert for every day, as its own line straight after that day's dinner, with \"course\":\"dessert\"." else ""
+    /** Streams [meals] different dinners for the week (plus a couple of desserts if asked). */
+    suspend fun planWeek(s: Store, meals: Int, desserts: Boolean, filters: Collection<String>, onRecipe: (Recipe) -> Unit) {
+        val dessertRule = if (desserts) "After the dinners, add 2 simple desserts, each with \"course\":\"dessert\"." else ""
         val prompt = """
-            You are a friendly meal planner. Plan one dinner for each of these 7 days (dayIndex=date): $days.
+            You are a friendly meal planner. Plan $meals different dinners for this week.
             ${context(s)}
             Use pantry food before it expires (earliest first), then add easy dishes that need a few extra ingredients.
-            Don't repeat the main ingredient on consecutive days. Mix quick weeknight meals with one or two treats at the weekend.
+            Make them varied (different main ingredients and cuisines). Leftover-friendly dishes are welcome.
             ${filterPrompt(filters.filter { it != "🍰 Dessert" })}
             $dessertRule
-            Add "dayIndex" (0-6) and "course" ("dinner" or "dessert") to every line. Lines in day order.
+            Add "course" ("dinner" or "dessert") to every line.
             $CARD_LINE
         """.trimIndent()
         var i = 0
-        val n = streamLines(s, ideas(s), prompt) { o ->
-            val day = o.optInt("dayIndex", -1).takeIf { it in 0..6 } ?: minOf(i, 6)
-            card(s, o, i++)?.let { onRecipe(it.copy(day = t + day)) }
-        }
+        val n = streamLines(s, ideas(s), prompt) { o -> card(s, o, i++)?.let { onRecipe(it.copy(id = "plan-${System.currentTimeMillis()}-$i")) } }
         if (n == 0) throw AiException("Gemini didn't return a plan. Try again.")
     }
 

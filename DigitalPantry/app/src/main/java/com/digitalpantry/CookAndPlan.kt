@@ -124,21 +124,24 @@ fun CookMode(s: Store, r: Recipe, onClose: () -> Unit) {
 }
 
 @Composable
-fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
+fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit, onIdeas: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var desserts by remember { mutableStateOf(s.pref("planDesserts") == "1") }
     var highProtein by remember { mutableStateOf(s.pref("planProtein") == "1") }
+    var meals by remember { mutableStateOf(s.pref("planMeals").toIntOrNull() ?: 5) }
     val t = today()
-    val week = s.plan.filter { it.day >= t }.sortedWith(compareBy({ it.day }, { it.isDessert }))
+    val dinners = s.plan.filter { !it.isDessert }
+    val sweets = s.plan.filter { it.isDessert }
+    val covered = dinners.sumOf { it.days }
 
     fun plan() {
         busy = true
         s.setPlan(emptyList())
         scope.launch {
             try {
-                Gemini.planWeek(s, desserts, if (highProtein) listOf("💪 High protein") else emptyList()) { s.addToPlan(it) }
+                Gemini.planWeek(s, meals, desserts, if (highProtein) listOf("💪 High protein") else emptyList()) { s.addToPlan(it) }
             } catch (e: Exception) {
                 Toast.makeText(ctx, e.message ?: "Something went wrong", Toast.LENGTH_LONG).show()
             }
@@ -146,8 +149,8 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
         }
     }
 
-    // Everything the plan needs that isn't in the pantry, merged by name.
-    val missing = week.flatMap { r -> r.ings.filter { !s.has(it) } }
+    // Everything the plan needs that isn't in the pantry, scaled by how many days each meal covers.
+    val missing = s.plan.flatMap { r -> r.ings.filter { !s.has(it) }.map { it.copy(amount = it.amount?.times(r.days)) } }
         .groupBy { it.name.lowercase(Locale.UK).trim() }
         .map { (_, list) ->
             val first = list.first()
@@ -155,58 +158,104 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
             Ing(first.name.replaceFirstChar { it.titlecase(Locale.UK) }, if (same) list.sumOf { it.amount ?: 0.0 } else null, first.unit, null)
         }
 
+    // Which days each dinner falls on, in order, starting tonight.
+    var cursor = 0
+    val labels = dinners.associate { r ->
+        val from = cursor; cursor += r.days
+        r.id to (if (r.days == 1) dayName(t + from, t) else dayName(t + from, t) + " – " + dayName(t + from + r.days - 1, t))
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Logo() }
-        item { Heading("This week", "Dinners planned around your pantry") }
-        if (s.apiKey.isBlank()) {
+        item { Heading("This week", if (dinners.isEmpty()) "Plan your dinners" else "${dinners.size} meals covering $covered of 7 days") }
+        if (s.apiKey.isBlank() && s.plan.isEmpty()) {
             item {
-                Empty("🗓️", "Meal planning needs AI", "Add your free Gemini key in Settings and I'll plan a week of dinners.") {
+                Empty("🗓️", "Plan your week", "Add ideas from the Recipes tab, or add your free Gemini key in Settings and I'll plan it for you.") {
                     PopButton("Open Settings", onSettings)
                 }
             }
-        } else {
+        }
+        if (s.apiKey.isNotBlank()) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Chip("🍰 Add desserts", desserts, { desserts = !desserts; s.setPref("planDesserts", if (desserts) "1" else "") })
-                    Chip("💪 High protein", highProtein, { highProtein = !highProtein; s.setPref("planProtein", if (highProtein) "1" else "") })
-                }
-            }
-            item {
-                PopButton(
-                    if (busy) "Planning…" else if (week.isEmpty()) "Plan my week" else "Re-plan the week",
-                    { if (!busy) plan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.CalendarMonth, enabled = !busy,
-                )
-            }
-            if (busy && week.isEmpty()) item { Loading("Planning your week…") }
-            else if (week.isEmpty()) item {
-                Empty("🍲", "No plan yet", "I'll use what's going off first and keep the shopping list short.")
-            } else {
-                items(week, key = { it.id }) { r ->
-                    val day = if (r.day == t) "Tonight" else dayLabel(r.day)
-                    RecipeCard(s, r, ai = true, dayTag = if (r.isDessert) "$day · dessert" else day) { onOpen(r) }
-                }
-                if (busy) item { Loading("Planning the rest of the week…") }
-                if (missing.isNotEmpty() && !busy) item {
-                    Sticker(Modifier.fillMaxWidth(), bg = pal.pop) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("🛒 Needed this week", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = Color(0xFF15172B))
-                            missing.forEach { ing ->
-                                Row {
-                                    Text("• ${ing.name}", color = Color(0xFF15172B), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Text(ing.amount?.let { Units.show(it, ing.unit) } ?: "", color = Color(0xFF3A3D55))
-                                }
-                            }
-                            PopButton("Add all to shopping list", {
-                                missing.forEach { s.addShop(it.name, it.amount, it.unit, from = "Meal plan") }
-                                Toast.makeText(ctx, "Added ${missing.size} to your shopping list 🛒", Toast.LENGTH_SHORT).show()
-                            }, small = true, bg = pal.surface, fg = pal.ink, icon = Icons.Rounded.AddShoppingCart)
+                Sticker(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Meals to plan", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Stepper(meals, 1, 7) { meals = it; s.setPref("planMeals", it.toString()) }
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Chip("🍰 Desserts", desserts, { desserts = !desserts; s.setPref("planDesserts", if (desserts) "1" else "") })
+                            Chip("💪 High protein", highProtein, { highProtein = !highProtein; s.setPref("planProtein", if (highProtein) "1" else "") })
+                        }
+                        PopButton(
+                            if (busy) "Planning…" else if (s.plan.isEmpty()) "Plan $meals meals" else "Re-plan with $meals meals",
+                            { if (!busy) plan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.AutoAwesome, enabled = !busy,
+                        )
                     }
                 }
             }
         }
+        item { OutlineButton("Add from recipe ideas", onIdeas, Modifier.fillMaxWidth(), small = true, icon = Icons.Rounded.Add) }
+        if (busy && s.plan.isEmpty()) item { Loading("Planning your week…") }
+        else if (s.plan.isEmpty() && s.apiKey.isNotBlank()) item {
+            Empty("🍲", "No meals planned yet", "Pick how many meals you want, or add ideas from the Recipes tab.")
+        }
+        if (covered > 7) item { Text("That's $covered days of dinners — more than a week, which is fine if you're batch cooking.", color = pal.muted, fontSize = 14.sp) }
+        items(dinners, key = { it.id }) { r -> PlanMeal(s, r, labels[r.id] ?: "", onOpen) }
+        if (sweets.isNotEmpty()) {
+            item { Text("🍰 Desserts", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, modifier = Modifier.padding(top = 6.dp)) }
+            items(sweets, key = { it.id }) { r -> PlanMeal(s, r, "Dessert", onOpen) }
+        }
+        if (busy && s.plan.isNotEmpty()) item { Loading("Planning the rest…") }
+        if (missing.isNotEmpty() && !busy) item {
+            Sticker(Modifier.fillMaxWidth(), bg = pal.pop) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("🛒 Needed this week", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = Color(0xFF15172B))
+                    missing.forEach { ing ->
+                        Row {
+                            Text("• ${ing.name}", color = Color(0xFF15172B), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(ing.amount?.let { Units.show(it, ing.unit) } ?: "", color = Color(0xFF3A3D55))
+                        }
+                    }
+                    PopButton("Add all to shopping list", {
+                        missing.forEach { s.addShop(it.name, it.amount, it.unit, from = "Meal plan") }
+                        Toast.makeText(ctx, "Added ${missing.size} to your shopping list 🛒", Toast.LENGTH_SHORT).show()
+                    }, small = true, bg = pal.surface, fg = pal.ink, icon = Icons.Rounded.AddShoppingCart)
+                }
+            }
+        }
+    }
+}
+
+private fun dayName(d: Long, t: Long) = when (d) {
+    t -> "Tonight"
+    t + 1 -> "Tomorrow"
+    else -> java.time.LocalDate.ofEpochDay(d).format(java.time.format.DateTimeFormatter.ofPattern("EEE", Locale.UK))
+}
+
+/** One planned meal: the recipe card plus how many days it covers. */
+@Composable
+private fun PlanMeal(s: Store, r: Recipe, label: String, onOpen: (Recipe) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        RecipeCard(s, r, ai = false, dayTag = label) { onOpen(r) }
+        Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (r.isDessert) "Make it for" else "Covers", color = pal.muted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.width(8.dp))
+            Stepper(r.days, 1, 7, suffix = if (r.days == 1) " day" else " days") { s.setPlanDays(r.id, it) }
+            Spacer(Modifier.weight(1f))
+            TextButton({ s.removeFromPlan(r.id) }) { Text("Remove", color = pal.accent, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+fun Stepper(value: Int, min: Int, max: Int, suffix: String = "", onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlineButton("−", { if (value > min) onChange(value - 1) }, small = true)
+        Text("$value$suffix", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+        OutlineButton("+", { if (value < max) onChange(value + 1) }, small = true)
     }
 }
