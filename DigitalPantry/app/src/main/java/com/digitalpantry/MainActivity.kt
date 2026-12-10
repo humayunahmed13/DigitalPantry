@@ -283,6 +283,7 @@ private fun SettingCard(title: String, sub: String?, content: @Composable Column
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SyncCard(sync: Sync) {
     val ctx = LocalContext.current
