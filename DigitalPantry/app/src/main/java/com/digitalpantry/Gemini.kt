@@ -38,7 +38,7 @@ object Gemini {
      */
     private suspend fun ask(
         s: Store, kind: Kind, prompt: String, json: Boolean,
-        imageB64: String? = null, onText: ((String) -> Unit)? = null,
+        imageB64: String? = null, search: Boolean = false, onText: ((String) -> Unit)? = null,
     ): String = withContext(Dispatchers.IO) {
         if (s.apiKey.isBlank()) throw AiException("Add your Gemini key in Settings first.")
         val parts = JSONArray().put(JSONObject().put("text", prompt))
@@ -47,9 +47,11 @@ object Gemini {
             val cfg = JSONObject().put("temperature", 0.6)
             if (json) cfg.put("responseMimeType", "application/json")
             if (think != null) cfg.put("thinkingConfig", JSONObject().put("thinkingLevel", think))
-            return JSONObject()
+            val req = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-                .put("generationConfig", cfg).toString()
+                .put("generationConfig", cfg)
+            if (search) req.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            return req.toString()
         }
         val remembered = s.pref("model_" + kind.name)
         val order = (listOf(remembered) + kind.models).filter { it.isNotBlank() }.distinct()
@@ -127,7 +129,7 @@ object Gemini {
     }
 
     /** Streams one JSON object per line and hands each finished one to [onObject] on the main thread. */
-    private suspend fun streamLines(s: Store, kind: Kind, prompt: String, onObject: (JSONObject) -> Unit): Int {
+    private suspend fun streamLines(s: Store, kind: Kind, prompt: String, search: Boolean = false, onObject: (JSONObject) -> Unit): Int {
         val buf = StringBuilder()
         var count = 0
         fun flush(all: Boolean) {
@@ -143,7 +145,7 @@ object Gemini {
                 if (nl < 0) return
             }
         }
-        ask(s, kind, prompt, json = false) { piece -> synchronized(buf) { buf.append(piece); flush(false) } }
+        ask(s, kind, prompt, json = false, search = search) { piece -> synchronized(buf) { buf.append(piece); flush(false) } }
         synchronized(buf) { flush(true) }
         return count
     }
@@ -244,9 +246,10 @@ object Gemini {
     """.trimIndent()
 
     /** Streams recipe cards; [onRecipe] is called on the main thread as each one arrives. */
-    suspend fun suggest(s: Store, onRecipe: (Recipe) -> Unit) {
+    suspend fun suggest(s: Store, filters: Collection<String>, onRecipe: (Recipe) -> Unit) {
         val prompt = """
             You are a friendly home-cooking assistant. Suggest 6 recipes the user can cook now.
+            ${filterPrompt(filters)}
             ${context(s)}
             Build each recipe mainly from the pantry, using items that expire soonest first.
             At most 2 ingredients per recipe may be missing from the pantry (common cheap ones only). Staples are free to use.
@@ -258,23 +261,82 @@ object Gemini {
         if (n == 0) throw AiException("Gemini didn't return any recipes. Try again.")
     }
 
-    /** Streams 7 dinners, one per day starting today. */
-    suspend fun planWeek(s: Store, onRecipe: (Recipe) -> Unit) {
-        val t = today()
-        val days = (0 until 7).joinToString(", ") { dayLabel(t + it) }
+    /** Recipes for anything the user types, using their pantry where it fits. */
+    suspend fun search(s: Store, query: String, filters: Collection<String>, onRecipe: (Recipe) -> Unit) {
         val prompt = """
-            You are a friendly meal planner. Plan one dinner for each of these 7 days, in this order: $days.
+            You are a friendly home-cooking assistant. The user is searching for: "$query".
+            Suggest 5 recipes that match the search. Use their pantry items where they fit, but the search comes first.
+            ${filterPrompt(filters)}
+            ${context(s)}
+            $CARD_LINE
+        """.trimIndent()
+        var i = 0
+        val n = streamLines(s, ideas(s), prompt) { o -> card(s, o, i++)?.let(onRecipe) }
+        if (n == 0) throw AiException("No recipes found for that. Try different words.")
+    }
+
+    /** Streams 7 dinners (and optionally a dessert each day), starting today. */
+    suspend fun planWeek(s: Store, desserts: Boolean, filters: Collection<String>, onRecipe: (Recipe) -> Unit) {
+        val t = today()
+        val days = (0 until 7).joinToString(", ") { "${it}=${dayLabel(t + it)}" }
+        val dessertRule = if (desserts) "Also add one simple dessert for every day, as its own line straight after that day's dinner, with \"course\":\"dessert\"." else ""
+        val prompt = """
+            You are a friendly meal planner. Plan one dinner for each of these 7 days (dayIndex=date): $days.
             ${context(s)}
             Use pantry food before it expires (earliest first), then add easy dishes that need a few extra ingredients.
             Don't repeat the main ingredient on consecutive days. Mix quick weeknight meals with one or two treats at the weekend.
-            Exactly 7 lines, in day order.
+            ${filterPrompt(filters.filter { it != "🍰 Dessert" })}
+            $dessertRule
+            Add "dayIndex" (0-6) and "course" ("dinner" or "dessert") to every line. Lines in day order.
             $CARD_LINE
         """.trimIndent()
         var i = 0
         val n = streamLines(s, ideas(s), prompt) { o ->
-            if (i < 7) { val day = i; card(s, o, i++)?.let { onRecipe(it.copy(day = t + day)) } }
+            val day = o.optInt("dayIndex", -1).takeIf { it in 0..6 } ?: minOf(i, 6)
+            card(s, o, i++)?.let { onRecipe(it.copy(day = t + day)) }
         }
         if (n == 0) throw AiException("Gemini didn't return a plan. Try again.")
+    }
+
+    /** Reads a photo of a recipe (cookbook, magazine, handwritten card) into a full recipe. */
+    suspend fun importRecipe(ctx: Context, s: Store, uri: Uri): Recipe {
+        val img = withContext(Dispatchers.IO) { jpegBase64(ctx, uri) }
+        val prompt = """
+            This photo shows a recipe (from a book, magazine, screen or handwritten card). Copy it into JSON exactly as written:
+            title, servings, minutes (estimate if not stated), every ingredient with amount and unit (convert to g, ml or pcs;
+            null if not given), and every method step in order. Estimate nutrition per serving. Pick a fitting emoji.
+            Add "dessert" to tags if it is a dessert.
+            Answer with JSON only:
+            {"title":"","emoji":"🍲","minutes":30,"servings":4,"why":"","tags":[],"nutrition":{"kcal":0,"protein":0,"carbs":0,"fat":0},
+            "ingredients":[{"name":"","amount":100,"unit":"g","pantryId":null}],"steps":[""]}
+            If there is no recipe in the photo, answer {"error":"no recipe"}.
+        """.trimIndent()
+        val o = parseJson(ask(s, Kind.FAST, prompt, json = true, imageB64 = img))
+        if (o.has("error")) throw AiException("Couldn't find a recipe in that photo.")
+        val r = card(s, o, 0) ?: throw AiException("Couldn't read the ingredients from that photo.")
+        val steps = o.optJSONArray("steps").strings()
+        return r.copy(id = "fav-${System.currentTimeMillis()}", steps = steps, tags = (r.tags + "my recipe").distinct(),
+            ings = r.ings.map { ing -> ing.copy(pantryId = s.items.firstOrNull { it.name.contains(ing.name, true) || ing.name.contains(it.name, true) }?.id) })
+    }
+
+    /** Looks up current prices on the chosen supermarket's website using Google Search. */
+    suspend fun prices(s: Store, list: List<ShopItem>, onPrice: (String, Double?, String, String) -> Unit) {
+        val shop = s.supermarket
+        val lines = list.joinToString("\n") { "- " + it.name + (it.amount?.let { a -> " (" + Units.show(a, it.unit) + ")" } ?: "") }
+        val prompt = """
+            Search ${shop}'s UK grocery website (${supermarketSite(shop)}) for each item below and find the closest matching
+            product and its current price in GBP. Prefer ${shop}'s own-brand in the nearest pack size. Use Google Search.
+            Items:
+            $lines
+            Write ONE line of compact JSON per item, nothing else (no markdown, no array):
+            {"name":"<item name exactly as given above>","product":"${shop} Butter 250g","price":1.85,"url":"https://..."}
+            Use "price": null if you can't find it.
+        """.trimIndent()
+        val n = streamLines(s, Kind.SMART, prompt, search = true) { o ->
+            val price = if (o.isNull("price")) null else o.optDouble("price").takeIf { !it.isNaN() && it > 0 }
+            onPrice(o.optString("name"), price, o.optString("product"), o.optString("url"))
+        }
+        if (n == 0) throw AiException("Couldn't find prices right now. Try again later.")
     }
 
     /** Writes the method for a recipe card. */

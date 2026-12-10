@@ -22,43 +22,106 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searched by rememberSaveable { mutableStateOf("") }
+    val filters = remember { mutableStateListOf<String>() }
+    var importing by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    fun suggest() {
+    fun go(label: String, block: suspend () -> Unit) {
+        job?.cancel()
         busy = true
         s.setSuggestions(emptyList())
-        scope.launch {
-            try { Gemini.suggest(s) { s.addSuggestion(it) } } catch (e: Exception) {
+        searched = label
+        job = scope.launch {
+            try { block() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                 Toast.makeText(ctx, e.message ?: "Something went wrong", Toast.LENGTH_LONG).show()
             }
             busy = false
         }
     }
+    fun suggest() = go("") { Gemini.suggest(s, filters.toList()) { s.addSuggestion(it) } }
+    fun search() {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        if (s.apiKey.isBlank()) { Toast.makeText(ctx, "Add your Gemini key in Settings to search recipes.", Toast.LENGTH_LONG).show(); return }
+        go(q) { Gemini.search(s, q, filters.toList()) { s.addSuggestion(it) } }
+    }
 
-    // Built-in recipes only show when the pantry covers at least half of them.
+    // Photo of a recipe -> saved to favourites as "my recipe".
+    val photo = remember { java.io.File(ctx.cacheDir, "recipe.jpg") }
+    val photoUri = remember { androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fp", photo) }
+    var reading by remember { mutableStateOf(false) }
+    fun readRecipe(uri: android.net.Uri) {
+        importing = false; reading = true
+        scope.launch {
+            try {
+                val r = Gemini.importRecipe(ctx, s, uri)
+                s.addFavourite(r)
+                Toast.makeText(ctx, "Saved to your favourites ❤️", Toast.LENGTH_SHORT).show()
+                onOpen(r)
+            } catch (e: Exception) {
+                Toast.makeText(ctx, e.message ?: "Couldn't read that recipe", Toast.LENGTH_LONG).show()
+            }
+            reading = false
+        }
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) readRecipe(photoUri) }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) readRecipe(uri) }
+
+    val favMode = "❤️ Favourites" in filters
     val starters = STARTERS.map { r -> r to r.ings.count { s.has(it) } }
         .filter { (r, n) -> n > 0 && n * 2 >= r.ings.size }
         .sortedByDescending { (r, n) -> n.toFloat() / r.ings.size }
         .map { it.first }
-    val list = if (s.apiKey.isBlank()) starters else s.suggestions.filter { s.rating(it.title) != false }
+    val base = when {
+        favMode -> s.favourites.toList()
+        s.apiKey.isBlank() -> starters
+        else -> s.suggestions.filter { s.rating(it.title) != false }
+    }
+    // Filters also apply locally, so older ideas that don't fit are hidden.
+    val list = base.filter { r -> filters.all { r.matches(it) || (it == "🍰 Dessert" && busy) } }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Logo() }
-        item { Heading("Cook tonight", "Ideas made from what you've got") }
+        item { Heading("Recipes", "Ideas from what you've got, or search anything") }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Field(query, { query = it }, "Search recipes", placeholder = "e.g. chicken curry, pancakes") }
+                Spacer(Modifier.width(8.dp))
+                PopButton("Go", { search() }, small = true, icon = Icons.Rounded.Search)
+            }
+        }
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RECIPE_FILTERS.forEach { f -> Chip(f, f in filters, { if (f in filters) filters.remove(f) else filters.add(f) }) }
+            }
+        }
         item { DietBar(s, onSettings) }
         when {
-            s.items.isEmpty() -> item {
-                Empty("🥕", "Your pantry's empty", "Add some food first and I'll come up with recipes that use it.") {
+            favMode -> item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlineButton("Import from photo", { importing = true }, small = true, icon = Icons.Rounded.PhotoCamera)
+                }
+            }
+            s.items.isEmpty() && searched.isEmpty() -> item {
+                Empty("🥕", "Your pantry's empty", "Add some food and I'll come up with recipes that use it — or search for any recipe above.") {
                     PopButton("Add food", onAdd, icon = Icons.Rounded.Add)
                 }
             }
@@ -75,19 +138,44 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
                 if (list.isEmpty()) item { Text("None of the basic recipes match your pantry yet.", color = pal.muted, modifier = Modifier.padding(8.dp)) }
             }
             else -> item {
-                PopButton(
-                    if (busy) "Thinking…" else if (s.suggestions.isEmpty()) "Suggest recipes" else "New ideas",
-                    { if (!busy) suggest() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.AutoAwesome, enabled = !busy,
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PopButton(
+                        if (busy) "Thinking…" else if ("🍰 Dessert" in filters) "Suggest desserts" else "Suggest from my pantry",
+                        { if (!busy) suggest() }, Modifier.weight(1f), icon = Icons.Rounded.AutoAwesome, enabled = !busy,
+                    )
+                    OutlineButton("Photo", { importing = true }, small = true, icon = Icons.Rounded.PhotoCamera)
+                }
             }
         }
-        if (s.items.isNotEmpty()) {
-            if (s.apiKey.isNotBlank() && list.isEmpty() && !busy) item {
-                Text("Tap the button and I'll suggest a few dishes.", color = pal.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp))
+        if (searched.isNotEmpty() && !favMode) item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Results for “$searched”", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton({ searched = ""; query = ""; s.setSuggestions(emptyList()) }) { Text("Clear", color = pal.accent, fontWeight = FontWeight.Bold) }
             }
-            items(list, key = { it.id }) { r -> RecipeCard(s, r, ai = s.apiKey.isNotBlank()) { onOpen(r) } }
-            if (busy) item { Loading(if (list.isEmpty()) "Looking through your pantry…" else "More coming…") }
         }
+        if (reading) item { Loading("Reading the recipe…") }
+        if (favMode && list.isEmpty()) item {
+            Empty("❤️", "No favourites yet", "Tap the heart on any recipe, or import one from a photo of a cookbook or card.")
+        }
+        if (s.apiKey.isNotBlank() && !favMode && list.isEmpty() && !busy && s.items.isNotEmpty()) item {
+            Text(
+                if (base.isNotEmpty()) "None of these match your filters — tap Suggest for new ideas." else "Tap Suggest and I'll come up with a few dishes.",
+                color = pal.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp),
+            )
+        }
+        items(list, key = { it.id }) { r -> RecipeCard(s, r, ai = s.apiKey.isNotBlank() || favMode) { onOpen(r) } }
+        if (busy) item { Loading(if (list.isEmpty()) "Looking for recipes…" else "More coming…") }
+    }
+
+    if (importing) Popup({ importing = false }, "Import a recipe") {
+        Text("Snap a page from a cookbook, a magazine, a screen or a handwritten card. I'll copy it into your favourites.", color = pal.muted)
+        PopButton("Take a photo", {
+            if (s.apiKey.isBlank()) Toast.makeText(ctx, "Add your Gemini key in Settings first.", Toast.LENGTH_LONG).show() else camera.launch(photoUri)
+        }, Modifier.fillMaxWidth(), icon = Icons.Rounded.PhotoCamera)
+        OutlineButton("Choose from photos", {
+            if (s.apiKey.isBlank()) Toast.makeText(ctx, "Add your Gemini key in Settings first.", Toast.LENGTH_LONG).show()
+            else gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }, Modifier.fillMaxWidth(), icon = Icons.Rounded.PhotoLibrary)
     }
 }
 
@@ -126,31 +214,51 @@ private fun ThumbButton(icon: androidx.compose.ui.graphics.vector.ImageVector, o
     ) { Icon(icon, null, tint = if (on) Color.White else pal.muted, modifier = Modifier.size(20.dp)) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecipeCard(s: Store, r: Recipe, ai: Boolean, dayTag: String? = null, onClick: () -> Unit) {
     val have = r.ings.count { s.has(it) }
     Sticker(Modifier.fillMaxWidth(), onClick = onClick) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                EmojiBadge(r.emoji, 52.dp, pal.pop)
+                EmojiBadge(r.emoji, 52.dp, if (r.isDessert) pal.soft else pal.pop)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     if (dayTag != null) Text(dayTag.uppercase(Locale.UK), color = pal.accent, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                     Text(r.title, fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, lineHeight = 21.sp)
                 }
+                Heart(s, r)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Pill("⏱ ${r.minutes} min", pal.soft, pal.ink)
-                if (r.kcal > 0) Pill("🔥 ${r.kcal} kcal", pal.soft, pal.ink)
-                Pill("$have/${r.ings.size} in pantry", if (have == r.ings.size) pal.up else pal.soft, if (have == r.ings.size) Color.White else pal.ink)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                s.cardInfo.forEach { info ->
+                    when (info) {
+                        "Time" -> Pill("⏱ ${r.minutes} min", pal.soft, pal.ink)
+                        "Calories" -> if (r.kcal > 0) Pill("🔥 ${r.kcal} kcal", pal.soft, pal.ink)
+                        "Pantry match" -> Pill("$have/${r.ings.size} in pantry", if (have == r.ings.size) pal.up else pal.soft, if (have == r.ings.size) Color.White else pal.ink)
+                        "Protein" -> if (r.kcal > 0) Pill("💪 ${r.protein}g protein", if (r.protein >= 30) pal.pop else pal.soft, if (r.protein >= 30) Color(0xFF15172B) else pal.ink)
+                        "Carbs" -> if (r.kcal > 0) Pill("🍞 ${r.carbs}g carbs", pal.soft, pal.ink)
+                        "Fat" -> if (r.kcal > 0) Pill("🧈 ${r.fat}g fat", pal.soft, pal.ink)
+                        else -> {}
+                    }
+                }
+                if (r.isMine) Pill("My recipe", pal.ink, pal.bg)
             }
             if (r.why.isNotBlank()) Text(r.why, color = pal.muted, fontSize = 14.sp)
             if (ai) Row(verticalAlignment = Alignment.CenterVertically) {
-                Thumbs(s, r)
+                if (!r.isMine) Thumbs(s, r)
                 Spacer(Modifier.weight(1f))
                 PopButton("Cook", onClick, small = true, icon = Icons.Rounded.Restaurant)
             }
         }
     }
+}
+
+@Composable
+fun Heart(s: Store, r: Recipe) {
+    val on = s.isFav(r)
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).clickable { s.toggleFav(r) },
+        contentAlignment = Alignment.Center,
+    ) { Icon(if (on) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favourite", tint = if (on) pal.accent else pal.muted) }
 }
 
 /** Full recipe: nutrition, ingredients, steps, rating and "start cooking". */
@@ -178,6 +286,7 @@ fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: (Recipe) -> Un
                 Text(r.title, fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp, lineHeight = 25.sp)
                 Text("${r.minutes} min · serves ${r.servings}", color = pal.muted)
             }
+            Heart(s, r)
         }
         if (r.why.isNotBlank()) Text(r.why, color = pal.muted)
         if (r.kcal > 0) {
@@ -199,6 +308,13 @@ fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: (Recipe) -> Un
                 if (!ok) Pill("buy", pal.accent, pal.accentInk, Modifier.padding(start = 6.dp))
             }
         }
+        val missing = r.ings.filter { !s.has(it) }
+        if (missing.isNotEmpty()) {
+            OutlineButton("Add ${missing.size} missing to shopping list", {
+                missing.forEach { s.addShop(it.name, it.amount, it.unit, from = r.title) }
+                Toast.makeText(ctx, "Added to your shopping list 🛒", Toast.LENGTH_SHORT).show()
+            }, small = true, icon = Icons.Rounded.AddShoppingCart)
+        }
         Text("Method", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
         if (steps.isEmpty()) {
             if (failed) OutlineButton("Try again", { failed = false }, small = true, icon = Icons.Rounded.Refresh)
@@ -216,7 +332,15 @@ fun RecipePopup(s: Store, r: Recipe, onClose: () -> Unit, onCook: (Recipe) -> Un
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!r.id.startsWith("s-")) Thumbs(s, r, onDislike = onClose)
+            if (!r.id.startsWith("s-") && !r.isMine) Thumbs(s, r, onDislike = onClose)
+            Box(
+                Modifier.padding(start = 8.dp).size(40.dp).clip(CircleShape).clickable {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_TEXT, r.copy(steps = steps).shareText())
+                    ctx.startActivity(android.content.Intent.createChooser(send, "Share recipe"))
+                },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.Share, "Share", tint = pal.muted) }
             Spacer(Modifier.weight(1f))
             PopButton("Start cooking", { onCook(r.copy(steps = steps)) }, icon = Icons.Rounded.Restaurant, enabled = steps.isNotEmpty())
         }

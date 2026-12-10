@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 val DIETS = listOf("Vegetarian", "Vegan", "Pescatarian", "Halal", "Kosher", "Gluten-free", "Dairy-free", "Nut-free", "Egg-free", "Low-carb", "High-protein")
@@ -18,6 +19,22 @@ class Store(ctx: Context) {
     val plan = mutableStateListOf<Recipe>()
     val feedback = mutableStateListOf<Feedback>()
     val diets = mutableStateListOf<String>()
+    val shopping = mutableStateListOf<ShopItem>()
+    val favourites = mutableStateListOf<Recipe>()
+    val cardInfo = mutableStateListOf<String>()
+
+    /** Items that just ran out, waiting for the "add to shopping list?" prompt. */
+    val ranOut = mutableStateListOf<Item>()
+
+    /** Called with a data kind ("items", "shopping"...) after every local change, for sync. */
+    var onChange: ((String) -> Unit)? = null
+    private var importing = false
+    private fun changed(kind: String) { if (!importing) onChange?.invoke(kind) }
+
+    var supermarket by mutableStateOf(p.getString("supermarket", "Tesco") ?: "Tesco")
+        private set
+    var notify by mutableStateOf(p.getBoolean("notify", true))
+        private set
 
     var apiKey by mutableStateOf(p.getString("key", "") ?: "")
         private set
@@ -37,7 +54,10 @@ class Store(ctx: Context) {
         load("suggestions") { suggestions += Recipe.from(it) }
         load("plan") { plan += Recipe.from(it) }
         load("feedback") { feedback += Feedback.from(it) }
+        load("shopping") { shopping += ShopItem.from(it) }
+        load("favourites") { favourites += Recipe.from(it) }
         diets += (p.getString("diets", "") ?: "").split("|").filter { it.isNotBlank() }
+        cardInfo += (p.getString("cardInfo", null) ?: "Time|Calories|Pantry match").split("|").filter { it.isNotBlank() }
         migrateOld(ctx)
     }
 
@@ -60,10 +80,59 @@ class Store(ctx: Context) {
     }
 
     private fun put(key: String, arr: JSONArray) = p.edit().putString(key, arr.toString()).apply()
-    fun saveItems() = put("items", JSONArray(items.map { it.json() }))
+    fun saveItems() { put("items", itemsJson()); changed("items") }
     private fun saveSuggestions() = put("suggestions", JSONArray(suggestions.map { it.json() }))
-    private fun savePlan() = put("plan", JSONArray(plan.map { it.json() }))
-    private fun saveFeedback() = put("feedback", JSONArray(feedback.map { it.json() }))
+    private fun savePlan() { put("plan", planJson()); changed("plan") }
+    private fun saveFeedback() { put("feedback", feedbackJson()); changed("feedback") }
+    private fun saveShopping() { put("shopping", shoppingJson()); changed("shopping") }
+    private fun saveFavourites() { put("favourites", favouritesJson()); changed("favourites") }
+
+    private fun itemsJson() = JSONArray(items.map { it.json() })
+    private fun planJson() = JSONArray(plan.map { it.json() })
+    private fun feedbackJson() = JSONArray(feedback.map { it.json() })
+    private fun shoppingJson() = JSONArray(shopping.map { it.json() })
+    private fun favouritesJson() = JSONArray(favourites.map { it.json() })
+    private fun settingsJson() = JSONObject().put("diets", JSONArray(diets.toList())).put("avoid", avoid).put("staples", staples)
+        .put("servings", servings).put("supermarket", supermarket).put("key", apiKey)
+
+    // ---------- Sync ----------
+
+    val SYNC_KINDS = listOf("items", "shopping", "favourites", "plan", "feedback", "settings")
+
+    fun export(kind: String): Any = when (kind) {
+        "items" -> itemsJson(); "shopping" -> shoppingJson(); "favourites" -> favouritesJson()
+        "plan" -> planJson(); "feedback" -> feedbackJson(); else -> settingsJson()
+    }
+
+    /** Replaces local data with data from the household, without echoing it back. */
+    fun importDoc(kind: String, data: Any) {
+        importing = true
+        try {
+            when (kind) {
+                "items" -> { items.clear(); (data as JSONArray).objects().forEach { items += Item.from(it) }; put("items", itemsJson()) }
+                "shopping" -> { shopping.clear(); (data as JSONArray).objects().forEach { shopping += ShopItem.from(it) }; put("shopping", shoppingJson()) }
+                "favourites" -> { favourites.clear(); (data as JSONArray).objects().forEach { favourites += Recipe.from(it) }; put("favourites", favouritesJson()) }
+                "plan" -> { plan.clear(); (data as JSONArray).objects().forEach { plan += Recipe.from(it) }; put("plan", planJson()) }
+                "feedback" -> { feedback.clear(); (data as JSONArray).objects().forEach { feedback += Feedback.from(it) }; put("feedback", feedbackJson()) }
+                "settings" -> {
+                    val o = data as JSONObject
+                    diets.clear(); diets += o.optJSONArray("diets").strings()
+                    p.edit().putString("diets", diets.joinToString("|")).apply()
+                    updateAvoid(o.optString("avoid", avoid)); updateStaples(o.optString("staples", staples))
+                    updateServings(o.optInt("servings", servings)); updateSupermarket(o.optString("supermarket", supermarket))
+                    o.optString("key").takeIf { it.isNotBlank() && apiKey.isBlank() }?.let { updateKey(it) }
+                }
+            }
+        } finally { importing = false }
+    }
+
+    /** Joining a household: keep any local pantry/list items it doesn't already have. */
+    fun mergeInto(kind: String, remote: JSONArray): JSONArray {
+        val ids = remote.objects().map { it.optLong("id") }.toSet()
+        val local = (export(kind) as JSONArray).objects().filter { it.optLong("id") !in ids }
+        local.forEach { remote.put(it) }
+        return remote
+    }
 
     fun newId(): Long = System.currentTimeMillis() * 1000 + (0..999).random()
 
@@ -74,7 +143,7 @@ class Store(ctx: Context) {
     }
 
     fun addAll(list: List<Item>) { items += list; saveItems() }
-    fun remove(item: Item) { items.removeAll { it.id == item.id }; saveItems() }
+    fun remove(item: Item) { items.removeAll { it.id == item.id }; ranOut += item; saveItems() }
     fun item(id: Long?): Item? = items.firstOrNull { it.id == id }
 
     /** Takes [amount] (in the item's base unit) off an item, or all of it when amount is null. */
@@ -83,9 +152,62 @@ class Store(ctx: Context) {
         if (i < 0) return
         val cur = items[i]
         val left = if (amount == null) 0.0 else cur.amount - amount
-        if (left <= 0.0001) items.removeAt(i) else items[i] = cur.copy(amount = left)
+        if (left <= 0.0001) { items.removeAt(i); ranOut += cur } else items[i] = cur.copy(amount = left)
         saveItems()
     }
+
+    fun removeRanOut() = ranOut.clear()
+
+    // ---------- Shopping list ----------
+
+    fun addShop(name: String, amount: Double?, unit: String, from: String = "") {
+        val n = name.trim().replaceFirstChar { it.titlecase(Locale.UK) }
+        if (n.isEmpty()) return
+        val i = shopping.indexOfFirst { !it.checked && it.name.equals(n, true) }
+        if (i >= 0) {
+            val cur = shopping[i]
+            val merged = if (cur.amount != null && amount != null && cur.unit == unit) cur.amount + amount else cur.amount ?: amount
+            shopping[i] = cur.copy(amount = merged, price = null)
+        } else {
+            val g = guess(n)
+            shopping += ShopItem(newId(), n, amount, unit, g.emoji, g.category, from = from)
+        }
+        saveShopping()
+    }
+
+    fun removeShop(x: ShopItem) { shopping.removeAll { it.id == x.id }; saveShopping() }
+    fun clearTicked() { shopping.removeAll { it.checked }; saveShopping() }
+
+    /** Ticking puts the item into the pantry; unticking takes it back out. */
+    fun tick(x: ShopItem) {
+        val i = shopping.indexOfFirst { it.id == x.id }
+        if (i < 0) return
+        if (!x.checked) {
+            val g = guess(x.name)
+            val item = Item(newId(), x.name, x.emoji, x.category, x.amount ?: 1.0, if (x.amount == null) "pcs" else x.unit, today() + g.days, g.score)
+            items += item; saveItems()
+            shopping[i] = x.copy(checked = true, pantryId = item.id)
+        } else {
+            x.pantryId?.let { id -> items.removeAll { it.id == id }; saveItems() }
+            shopping[i] = x.copy(checked = false, pantryId = null)
+        }
+        saveShopping()
+    }
+
+    fun setPrice(name: String, price: Double?, product: String, link: String) {
+        val i = shopping.indexOfFirst { it.name.equals(name.trim(), true) }
+        if (i >= 0) { shopping[i] = shopping[i].copy(price = price, product = product, link = link); saveShopping() }
+    }
+
+    // ---------- Favourites ----------
+
+    fun isFav(r: Recipe) = favourites.any { it.title.equals(r.title, true) }
+    fun toggleFav(r: Recipe) {
+        if (isFav(r)) favourites.removeAll { it.title.equals(r.title, true) }
+        else favourites.add(0, r.copy(id = if (r.id.startsWith("fav-")) r.id else "fav-${System.currentTimeMillis()}", day = 0))
+        saveFavourites()
+    }
+    fun addFavourite(r: Recipe) { favourites.add(0, r); saveFavourites() }
 
     fun setSuggestions(list: List<Recipe>) { suggestions.clear(); suggestions += list; saveSuggestions() }
     fun setPlan(list: List<Recipe>) { plan.clear(); plan += list; savePlan() }
@@ -98,6 +220,8 @@ class Store(ctx: Context) {
         if (a >= 0) { suggestions[a] = suggestions[a].copy(steps = steps); saveSuggestions() }
         val b = plan.indexOfFirst { it.id == id }
         if (b >= 0) { plan[b] = plan[b].copy(steps = steps); savePlan() }
+        val c = favourites.indexOfFirst { it.id == id }
+        if (c >= 0) { favourites[c] = favourites[c].copy(steps = steps); saveFavourites() }
     }
 
     fun rating(title: String): Boolean? = feedback.firstOrNull { it.title.equals(title, true) }?.liked
@@ -113,14 +237,23 @@ class Store(ctx: Context) {
 
     fun resetTaste() { feedback.clear(); saveFeedback() }
 
-    fun updateKey(v: String) { apiKey = v.trim(); p.edit().putString("key", apiKey).apply() }
-    fun updateAvoid(v: String) { avoid = v; p.edit().putString("avoid", v).apply() }
-    fun updateStaples(v: String) { staples = v; p.edit().putString("staples", v).apply() }
-    fun updateServings(v: Int) { servings = v.coerceIn(1, 12); p.edit().putInt("servings", servings).apply() }
+    fun updateKey(v: String) { apiKey = v.trim(); p.edit().putString("key", apiKey).apply(); changed("settings") }
+    fun updateAvoid(v: String) { avoid = v; p.edit().putString("avoid", v).apply(); changed("settings") }
+    fun updateStaples(v: String) { staples = v; p.edit().putString("staples", v).apply(); changed("settings") }
+    fun updateServings(v: Int) { servings = v.coerceIn(1, 12); p.edit().putInt("servings", servings).apply(); changed("settings") }
+    fun updateSupermarket(v: String) {
+        if (v != supermarket) shopping.indices.forEach { shopping[it] = shopping[it].copy(price = null, product = "", link = "") }
+        supermarket = v; p.edit().putString("supermarket", v).apply(); changed("settings")
+    }
+    fun updateNotify(v: Boolean) { notify = v; p.edit().putBoolean("notify", v).apply() }
+    fun toggleCardInfo(v: String) {
+        if (v in cardInfo) cardInfo.remove(v) else cardInfo.add(v)
+        p.edit().putString("cardInfo", cardInfo.joinToString("|")).apply()
+    }
     fun updateTheme(v: Int) { theme = v; p.edit().putInt("theme", v).apply() }
     fun toggleDiet(d: String) {
         if (d in diets) diets.remove(d) else diets.add(d)
-        p.edit().putString("diets", diets.joinToString("|")).apply()
+        p.edit().putString("diets", diets.joinToString("|")).apply(); changed("settings")
     }
 
     /** True when a recipe ingredient is covered by the pantry or the user's staples. */

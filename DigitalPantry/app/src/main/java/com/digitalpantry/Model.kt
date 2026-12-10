@@ -97,7 +97,9 @@ data class Recipe(
                 o.optJSONArray("ingredients").objects().map { Ing.from(it) },
                 o.optJSONArray("steps").strings(),
                 n.optInt("kcal"), n.optInt("protein"), n.optInt("carbs"), n.optInt("fat"),
-                o.optJSONArray("tags").strings(),
+                o.optJSONArray("tags").strings().let { t ->
+                    if (o.optString("course").equals("dessert", true) && t.none { it.equals("dessert", true) }) t + "dessert" else t
+                },
                 o.optString("why"),
                 o.optLong("day", 0),
             )
@@ -200,3 +202,85 @@ val STARTERS: List<Recipe> = listOf(
 
 private fun starter(t: String, e: String, m: Int, ings: List<String>, steps: String) =
     Recipe("s-$t", t, e, m, 2, ings.map { Ing(it, null, "pcs", null) }, steps.split("|"), 0, 0, 0, 0, emptyList(), "")
+
+val Recipe.isDessert: Boolean get() = tags.any { it.equals("dessert", true) }
+val Recipe.isMine: Boolean get() = tags.any { it.equals("my recipe", true) }
+
+/** A shopping list line. When ticked it goes into the pantry as [pantryId]. */
+data class ShopItem(
+    val id: Long,
+    val name: String,
+    val amount: Double?,
+    val unit: String,
+    val emoji: String,
+    val category: String,
+    val checked: Boolean = false,
+    val price: Double? = null,
+    val product: String = "",
+    val link: String = "",
+    val from: String = "",
+    val pantryId: Long? = null,
+) {
+    fun json(): JSONObject = JSONObject().put("id", id).put("n", name).put("a", amount ?: JSONObject.NULL).put("u", unit)
+        .put("em", emoji).put("c", category).put("ck", checked).put("p", price ?: JSONObject.NULL)
+        .put("pr", product).put("l", link).put("f", from).put("pid", pantryId ?: JSONObject.NULL)
+
+    companion object {
+        fun from(o: JSONObject) = ShopItem(
+            o.getLong("id"), o.getString("n"),
+            if (o.isNull("a")) null else o.optDouble("a").takeIf { !it.isNaN() },
+            o.optString("u", "pcs"), o.optString("em", "🛒"), o.optString("c", "Other"), o.optBoolean("ck"),
+            if (o.isNull("p")) null else o.optDouble("p").takeIf { !it.isNaN() },
+            o.optString("pr"), o.optString("l"), o.optString("f"),
+            if (o.isNull("pid")) null else o.optLong("pid"),
+        )
+    }
+}
+
+val SUPERMARKETS = listOf("Tesco", "Asda", "Aldi", "Lidl", "Sainsbury's", "Morrisons")
+
+fun supermarketSite(name: String) = when (name) {
+    "Tesco" -> "tesco.com/groceries"
+    "Asda" -> "groceries.asda.com"
+    "Aldi" -> "aldi.co.uk"
+    "Lidl" -> "lidl.co.uk"
+    "Sainsbury's" -> "sainsburys.co.uk/gol-ui/groceries"
+    else -> "groceries.morrisons.com"
+}
+
+/** What a recipe card can show under its title. */
+val CARD_INFO = listOf("Time", "Calories", "Pantry match", "Protein", "Carbs", "Fat")
+
+val RECIPE_FILTERS = listOf("❤️ Favourites", "💪 High protein", "⚡ Under 30 min", "🥗 Under 500 kcal", "🍰 Dessert")
+
+fun Recipe.matches(filter: String): Boolean = when (filter) {
+    "💪 High protein" -> protein >= 30
+    "⚡ Under 30 min" -> minutes <= 30
+    "🥗 Under 500 kcal" -> kcal in 1 until 500
+    "🍰 Dessert" -> isDessert
+    else -> true
+}
+
+/** Extra instructions sent to Gemini for the chosen filters. */
+fun filterPrompt(filters: Collection<String>): String = filters.mapNotNull {
+    when (it) {
+        "💪 High protein" -> "Every recipe must be high in protein: at least 30g protein per serving."
+        "⚡ Under 30 min" -> "Every recipe must take 30 minutes or less."
+        "🥗 Under 500 kcal" -> "Every recipe must be under 500 kcal per serving."
+        "🍰 Dessert" -> "Every recipe must be a dessert or sweet treat, and include \"dessert\" in its tags."
+        else -> null
+    }
+}.joinToString(" ")
+
+fun Recipe.shareText(): String = buildString {
+    append("$emoji $title\n")
+    append("$minutes min · serves $servings")
+    if (kcal > 0) append(" · $kcal kcal, ${protein}g protein per serving")
+    append("\n\nIngredients\n")
+    ings.forEach { append("• ${it.name}${it.amount?.let { a -> " – " + Units.show(a, it.unit) } ?: ""}\n") }
+    if (steps.isNotEmpty()) {
+        append("\nMethod\n")
+        steps.forEachIndexed { i, st -> append("${i + 1}. $st\n") }
+    }
+    append("\nShared from Digital Pantry")
+}

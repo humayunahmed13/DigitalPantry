@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -32,12 +33,21 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = Store(applicationContext)
+        if (store.notify) Notify.schedule(applicationContext)
         setContent { AppTheme(store.theme) { App(store) } }
     }
 }
@@ -48,6 +58,17 @@ fun App(s: Store) {
     var adding by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<Recipe?>(null) }
     var cooking by remember { mutableStateOf<Recipe?>(null) }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sync = remember { Sync(ctx.applicationContext, s, scope) }
+    val owner = LocalLifecycleOwner.current
+
+    // While the app is open, check for changes from the other phones every 15 seconds.
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) { sync.pull(); delay(15_000) }
+        }
+    }
 
     Scaffold(
         containerColor = pal.bg,
@@ -58,9 +79,10 @@ fun App(s: Store) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     0 -> PantryScreen(s) { adding = true }
-                    1 -> RecipesScreen(s, { open = it }, { tab = 0; adding = true }, { tab = 3 })
-                    2 -> PlanScreen(s, { open = it }, { tab = 3 })
-                    else -> SettingsScreen(s)
+                    1 -> RecipesScreen(s, { open = it }, { tab = 0; adding = true }, { tab = 4 })
+                    2 -> PlanScreen(s, { open = it }, { tab = 4 })
+                    3 -> ShoppingScreen(s)
+                    else -> SettingsScreen(s, sync)
                 }
             }
         }
@@ -69,6 +91,31 @@ fun App(s: Store) {
     if (adding) AddFlow(s) { adding = false }
     open?.let { r -> RecipePopup(s, r, onClose = { open = null }, onCook = { full -> open = null; cooking = full }) }
     cooking?.let { r -> CookMode(s, r) { cooking = null } }
+    if (s.ranOut.isNotEmpty() && cooking == null) RestockPopup(s)
+}
+
+/** "You've run out of milk — add it to the shopping list?" */
+@Composable
+private fun RestockPopup(s: Store) {
+    val list = s.ranOut.distinctBy { it.name.lowercase() }
+    val on = remember(list.size) { mutableStateListOf(*Array(list.size) { true }) }
+    Popup({ s.removeRanOut() }, if (list.size == 1) "Run out of ${list[0].name.lowercase()}?" else "Run out of these?") {
+        Text("Add to your shopping list so you don't forget.", color = pal.muted)
+        list.forEachIndexed { i, it ->
+            Row(Modifier.fillMaxWidth().clickable { on[i] = !on[i] }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(on[i], { v -> on[i] = v }, colors = CheckboxDefaults.colors(checkedColor = pal.accent, checkmarkColor = pal.accentInk))
+                Text(it.emoji, fontSize = 20.sp)
+                Text(it.name, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ s.removeRanOut() }) { Text("No thanks", color = pal.muted, fontWeight = FontWeight.Bold) }
+            PopButton("Add to list", {
+                list.forEachIndexed { i, it -> if (on[i]) s.addShop(it.name, null, it.unit) }
+                s.removeRanOut()
+            }, icon = Icons.Rounded.AddShoppingCart, enabled = on.any { it })
+        }
+    }
 }
 
 @Composable
@@ -78,11 +125,12 @@ private fun BottomTabs(tab: Int, onTab: (Int) -> Unit) {
         Triple("Pantry", Icons.Rounded.Kitchen, 0),
         Triple("Recipes", Icons.Rounded.RestaurantMenu, 1),
         Triple("Plan", Icons.Rounded.CalendarMonth, 2),
-        Triple("Settings", Icons.Rounded.Settings, 3),
+        Triple("Shop", Icons.Rounded.ShoppingCart, 3),
+        Triple("Settings", Icons.Rounded.Settings, 4),
     )
     Column(Modifier.fillMaxWidth().background(p.surface).navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.ink))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
             tabs.forEach { (label, icon, i) -> TabItem(label, icon, tab == i) { onTab(i) } }
         }
     }
@@ -92,13 +140,13 @@ private fun BottomTabs(tab: Int, onTab: (Int) -> Unit) {
 private fun TabItem(label: String, icon: ImageVector, on: Boolean, onClick: () -> Unit) {
     val p = pal
     Column(
-        Modifier.clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 2.dp),
+        Modifier.clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             Modifier.clip(CircleShape).background(if (on) p.pop else Color.Transparent)
                 .border(2.dp, if (on) p.ink else Color.Transparent, CircleShape)
-                .padding(horizontal = 18.dp, vertical = 5.dp),
+                .padding(horizontal = 14.dp, vertical = 5.dp),
         ) { Icon(icon, label, tint = if (on) Color(0xFF15172B) else p.muted) }
         Text(label, fontSize = 12.sp, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold, color = if (on) p.ink else p.muted)
     }
@@ -106,7 +154,7 @@ private fun TabItem(label: String, icon: ImageVector, on: Boolean, onClick: () -
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(s: Store) {
+fun SettingsScreen(s: Store, sync: Sync) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var key by remember { mutableStateOf(s.apiKey) }
@@ -121,6 +169,7 @@ fun SettingsScreen(s: Store) {
     ) {
         item { Logo() }
         item { Heading("Settings", "Make it yours") }
+        item { SyncCard(sync) }
         item {
             SettingCard("✨ Gemini AI", "Reads receipts, suggests recipes and plans your week. Google's key is free — paste it here. It stays on this phone.") {
                 OutlinedTextField(
@@ -184,13 +233,42 @@ fun SettingsScreen(s: Store) {
             }
         }
         item {
+            SettingCard("🏷️ Recipe cards", "What to show under each recipe's name.") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CARD_INFO.forEach { c -> Chip(c, c in s.cardInfo, { s.toggleCardInfo(c) }) }
+                }
+            }
+        }
+        item {
+            val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                s.updateNotify(ok)
+                if (ok) Notify.schedule(ctx) else Toast.makeText(ctx, "Notifications are blocked for this app in Android settings.", Toast.LENGTH_LONG).show()
+            }
+            SettingCard("🔔 Use-by alerts", "A reminder at 9am when something goes off tomorrow.") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip("On", s.notify, {
+                        if (Build.VERSION.SDK_INT >= 33 && !Notify.allowed(ctx)) askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        else { s.updateNotify(true); Notify.schedule(ctx) }
+                    })
+                    Chip("Off", !s.notify, { s.updateNotify(false); Notify.cancel(ctx) })
+                }
+            }
+        }
+        item {
+            SettingCard("🛒 Supermarket", "Prices on your shopping list come from here.") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SUPERMARKETS.forEach { m -> Chip(m, s.supermarket == m, { s.updateSupermarket(m) }) }
+                }
+            }
+        }
+        item {
             SettingCard("🎨 Appearance", null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Auto", "Light", "Dark").forEachIndexed { i, label -> Chip(label, s.theme == i, { s.updateTheme(i) }) }
                 }
             }
         }
-        item { Text("Digital Pantry 2.0 · barcode data from Open Food Facts", color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
+        item { Text("Digital Pantry 3.0 · barcode data from Open Food Facts", color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(8.dp)) }
     }
 }
 
@@ -201,6 +279,90 @@ private fun SettingCard(title: String, sub: String?, content: @Composable Column
             Text(title, fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
             if (sub != null) Text(sub, color = pal.muted, fontSize = 14.sp)
             content()
+        }
+    }
+}
+
+@Composable
+private fun SyncCard(sync: Sync) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf(sync.email) }
+    var password by remember { mutableStateOf("") }
+    var joinCode by remember { mutableStateOf("") }
+    var server by remember { mutableStateOf(sync.url) }
+    var anon by remember { mutableStateOf(sync.key) }
+
+    fun go(block: suspend () -> String) {
+        busy = true
+        scope.launch {
+            val msg = try { block() } catch (e: Exception) { e.message ?: "Something went wrong" }
+            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show(); busy = false
+        }
+    }
+
+    SettingCard("☁️ Sync & household", "Share one pantry, shopping list and plan across phones.") {
+        when {
+            !sync.configured -> {
+                Text("Enter your Supabase project details (Project Settings → API).", color = pal.muted, fontSize = 14.sp)
+                Field(server, { server = it }, "Project URL", placeholder = "https://xxxx.supabase.co")
+                Field(anon, { anon = it }, "anon public key")
+                PopButton("Save", { sync.setServer(server, anon) }, small = true, enabled = server.startsWith("https://") && anon.length > 20)
+            }
+            !sync.signedIn -> {
+                Field(email, { email = it.trim() }, "Email")
+                OutlinedTextField(
+                    password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = pal.ink, unfocusedBorderColor = pal.line, cursorColor = pal.accent),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PopButton(if (busy) "…" else "Sign in", { go { sync.signIn(email, password) } }, small = true, enabled = !busy && email.contains("@") && password.length >= 6)
+                    OutlineButton("Create account", { if (!busy && email.contains("@") && password.length >= 6) go { sync.signUp(email, password) } }, small = true)
+                }
+                Text("Password needs 6+ characters.", color = pal.muted, fontSize = 12.sp)
+            }
+            !sync.inHousehold -> {
+                Text("Signed in as ${sync.email}", fontWeight = FontWeight.Bold)
+                PopButton("Start a household", { go { sync.create() } }, Modifier.fillMaxWidth(), small = true, enabled = !busy, icon = Icons.Rounded.Home)
+                Text("…or join your partner's with their code:", color = pal.muted, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f)) { Field(joinCode, { joinCode = it.uppercase().take(6) }, "Invite code") }
+                    PopButton("Join", { go { sync.join(joinCode) } }, small = true, enabled = !busy && joinCode.length == 6)
+                }
+                TextButton({ sync.signOut() }) { Text("Sign out", color = pal.muted, fontWeight = FontWeight.Bold) }
+            }
+            else -> {
+                LaunchedEffect(Unit) { runCatching { sync.refreshMembers() } }
+                Sticker(Modifier.fillMaxWidth(), bg = pal.pop, shadow = 3.dp) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Invite code", color = Color(0xFF3A3D55), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(sync.code, fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 30.sp, color = Color(0xFF15172B), letterSpacing = 4.sp)
+                        Text("Your partner signs in on their phone and enters this code.", color = Color(0xFF3A3D55), fontSize = 13.sp)
+                    }
+                }
+                if (sync.members.isNotEmpty()) Text("👥 " + sync.members.joinToString(", "), fontSize = 14.sp)
+                Text(
+                    sync.status.ifBlank {
+                        if (sync.lastSync == 0L) "Not synced yet"
+                        else "Synced " + android.text.format.DateUtils.getRelativeTimeSpanString(sync.lastSync).toString().lowercase()
+                    },
+                    color = if (sync.status.isBlank()) pal.up else pal.accent, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PopButton(if (busy) "Syncing…" else "Sync now", { go { sync.syncNow() } }, small = true, enabled = !busy, icon = Icons.Rounded.Sync)
+                    OutlineButton("Share code", {
+                        val text = "Join my Digital Pantry household with code ${sync.code}"
+                        ctx.startActivity(android.content.Intent.createChooser(
+                            android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text), "Share code"))
+                    }, small = true, icon = Icons.Rounded.Share)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton({ go { sync.leave() } }) { Text("Leave household", color = pal.muted, fontWeight = FontWeight.Bold) }
+                    TextButton({ sync.signOut() }) { Text("Sign out", color = pal.muted, fontWeight = FontWeight.Bold) }
+                }
+            }
         }
     }
 }

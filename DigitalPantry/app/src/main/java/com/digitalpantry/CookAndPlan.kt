@@ -128,14 +128,18 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var desserts by remember { mutableStateOf(s.pref("planDesserts") == "1") }
+    var highProtein by remember { mutableStateOf(s.pref("planProtein") == "1") }
     val t = today()
-    val week = s.plan.filter { it.day >= t }
+    val week = s.plan.filter { it.day >= t }.sortedWith(compareBy({ it.day }, { it.isDessert }))
 
     fun plan() {
         busy = true
         s.setPlan(emptyList())
         scope.launch {
-            try { Gemini.planWeek(s) { s.addToPlan(it) } } catch (e: Exception) {
+            try {
+                Gemini.planWeek(s, desserts, if (highProtein) listOf("💪 High protein") else emptyList()) { s.addToPlan(it) }
+            } catch (e: Exception) {
                 Toast.makeText(ctx, e.message ?: "Something went wrong", Toast.LENGTH_LONG).show()
             }
             busy = false
@@ -143,13 +147,12 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
     }
 
     // Everything the plan needs that isn't in the pantry, merged by name.
-    val toBuy = week.flatMap { r -> r.ings.filter { !s.has(it) } }
+    val missing = week.flatMap { r -> r.ings.filter { !s.has(it) } }
         .groupBy { it.name.lowercase(Locale.UK).trim() }
         .map { (_, list) ->
             val first = list.first()
             val same = list.all { it.unit == first.unit && it.amount != null }
-            first.name.replaceFirstChar { it.titlecase(Locale.UK) } to
-                (if (same) Units.show(list.sumOf { it.amount ?: 0.0 }, first.unit) else "")
+            Ing(first.name.replaceFirstChar { it.titlecase(Locale.UK) }, if (same) list.sumOf { it.amount ?: 0.0 } else null, first.unit, null)
         }
 
     LazyColumn(
@@ -157,7 +160,7 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { Logo() }
-        item { Heading("This week", "Seven dinners, planned around your pantry") }
+        item { Heading("This week", "Dinners planned around your pantry") }
         if (s.apiKey.isBlank()) {
             item {
                 Empty("🗓️", "Meal planning needs AI", "Add your free Gemini key in Settings and I'll plan a week of dinners.") {
@@ -166,29 +169,40 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit) {
             }
         } else {
             item {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip("🍰 Add desserts", desserts, { desserts = !desserts; s.setPref("planDesserts", if (desserts) "1" else "") })
+                    Chip("💪 High protein", highProtein, { highProtein = !highProtein; s.setPref("planProtein", if (highProtein) "1" else "") })
+                }
+            }
+            item {
                 PopButton(
                     if (busy) "Planning…" else if (week.isEmpty()) "Plan my week" else "Re-plan the week",
                     { if (!busy) plan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.CalendarMonth, enabled = !busy,
                 )
             }
-            if (busy && week.isEmpty()) item { Loading("Planning seven dinners…") }
+            if (busy && week.isEmpty()) item { Loading("Planning your week…") }
             else if (week.isEmpty()) item {
                 Empty("🍲", "No plan yet", "I'll use what's going off first and keep the shopping list short.")
             } else {
                 items(week, key = { it.id }) { r ->
-                    RecipeCard(s, r, ai = true, dayTag = if (r.day == t) "Tonight" else dayLabel(r.day)) { onOpen(r) }
+                    val day = if (r.day == t) "Tonight" else dayLabel(r.day)
+                    RecipeCard(s, r, ai = true, dayTag = if (r.isDessert) "$day · dessert" else day) { onOpen(r) }
                 }
                 if (busy) item { Loading("Planning the rest of the week…") }
-                if (toBuy.isNotEmpty() && !busy) item {
+                if (missing.isNotEmpty() && !busy) item {
                     Sticker(Modifier.fillMaxWidth(), bg = pal.pop) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("🛒 To buy this week", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = Color(0xFF15172B))
-                            toBuy.forEach { (name, amt) ->
+                            Text("🛒 Needed this week", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = Color(0xFF15172B))
+                            missing.forEach { ing ->
                                 Row {
-                                    Text("• $name", color = Color(0xFF15172B), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Text(amt, color = Color(0xFF3A3D55))
+                                    Text("• ${ing.name}", color = Color(0xFF15172B), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text(ing.amount?.let { Units.show(it, ing.unit) } ?: "", color = Color(0xFF3A3D55))
                                 }
                             }
+                            PopButton("Add all to shopping list", {
+                                missing.forEach { s.addShop(it.name, it.amount, it.unit, from = "Meal plan") }
+                                Toast.makeText(ctx, "Added ${missing.size} to your shopping list 🛒", Toast.LENGTH_SHORT).show()
+                            }, small = true, bg = pal.surface, fg = pal.ink, icon = Icons.Rounded.AddShoppingCart)
                         }
                     }
                 }
