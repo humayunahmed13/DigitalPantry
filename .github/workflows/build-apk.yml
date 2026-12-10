@@ -19,27 +19,55 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Make sure Android SDK 34 is installed
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
 
+      # Project can be committed as files or uploaded as DigitalPantry.zip
       - name: Unzip project if uploaded as a zip
-        run: for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done || true
+        run: |
+          if [ -f DigitalPantry.zip ]; then unzip -oq DigitalPantry.zip
+          else for z in *.zip; do [ -f "$z" ] && unzip -oq "$z"; done; fi
+          true
 
       - name: Locate Android project
         id: p
-        run: echo "dir=$(dirname "$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)")" >> "$GITHUB_OUTPUT"
-
-      - name: Give Gradle more memory
-        working-directory: ${{ steps.p.outputs.dir }}
         run: |
-          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC" >> gradle.properties
-          echo "kotlin.daemon.jvmargs=-Xmx3g" >> gradle.properties
-          echo "org.gradle.workers.max=2" >> gradle.properties
+          f=$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)
+          [ -n "$f" ] || { echo "::error::No settings.gradle.kts found in repo"; exit 1; }
+          echo "dir=$(dirname "$f")" >> "$GITHUB_OUTPUT"
 
       - name: Build debug APK
         working-directory: ${{ steps.p.outputs.dir }}
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          # Retry: Maven Central sometimes answers 429 Too Many Requests
+          for i in 1 2 3; do
+            gradle assembleDebug --no-daemon 2>&1 | tee build.log && exit 0
+            grep -q "429" build.log || exit 1
+            echo "Download rate-limited, retrying in 60s (attempt $i)"; sleep 60
+          done
+          exit 1
+
+      # Turns the real Gradle/Kotlin errors into red annotations on the run page
+      - name: Show build errors
+        if: failure()
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: |
+          [ -f build.log ] || exit 0
+          grep -E "^e: |What went wrong|Could not|Duplicate class|found with path|error:|Execution failed" -A4 build.log \
+            | grep -v '^--$' | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DigitalPantry-apk
+          path: ${{ steps.p.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Publish to latest release
         env:
