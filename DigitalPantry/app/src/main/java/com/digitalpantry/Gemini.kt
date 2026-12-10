@@ -24,14 +24,23 @@ object Gemini {
         if (s.apiKey.isBlank()) throw AiException("Add your Gemini key in Settings first.")
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (imageB64 != null) parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", imageB64)))
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.6))
-            .toString()
+        // Low thinking keeps answers fast; models that don't accept it get a plain request instead.
+        fun body(fast: Boolean): String {
+            val cfg = JSONObject().put("responseMimeType", "application/json").put("temperature", 0.6)
+            if (fast) cfg.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+            return JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+                .put("generationConfig", cfg)
+                .toString()
+        }
         val order = (listOf(s.model) + MODELS).filter { it.isNotBlank() }.distinct()
         var last: Exception = AiException("No model answered.")
         for (m in order) {
-            val (code, text) = post("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent", s.apiKey, body)
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent"
+            var (code, text) = post(url, s.apiKey, body(true))
+            if (code == 400 && !text.contains("API key", true)) {
+                val retry = post(url, s.apiKey, body(false)); code = retry.first; text = retry.second
+            }
             when {
                 code == 200 -> { s.model = m; return@withContext parse(text) }
                 code == 404 -> { last = AiException("Model $m not found"); continue }
@@ -50,7 +59,7 @@ object Gemini {
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 20_000
-            c.readTimeout = 120_000
+            c.readTimeout = 75_000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("x-goog-api-key", key)
@@ -58,6 +67,8 @@ object Gemini {
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             return code to (stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw AiException("Gemini took too long to answer. Try again, or use a closer, flatter photo.")
         } catch (e: java.io.IOException) {
             throw AiException("Couldn't reach Gemini. Check your internet connection.")
         } finally {
@@ -132,14 +143,14 @@ object Gemini {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1600) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1400) sample *= 2
         val bmp = ctx.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: throw AiException("Couldn't open that photo.")
-        val scale = 2000f / maxOf(bmp.width, bmp.height)
+        val scale = 1600f / maxOf(bmp.width, bmp.height)
         val sized = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
         val out = ByteArrayOutputStream()
-        sized.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        sized.compress(Bitmap.CompressFormat.JPEG, 80, out)
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 

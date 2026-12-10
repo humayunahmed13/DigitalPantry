@@ -43,6 +43,7 @@ fun AddFlow(s: Store, onDone: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var step by remember { mutableStateOf<Step>(Step.Menu) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val photo = remember { File(ctx.cacheDir, "receipt.jpg") }
     val photoUri = remember { FileProvider.getUriForFile(ctx, "${ctx.packageName}.fp", photo) }
 
@@ -50,11 +51,13 @@ fun AddFlow(s: Store, onDone: () -> Unit) {
 
     fun read(uri: Uri) {
         step = Step.Working("Reading your receipt…")
-        scope.launch {
+        job = scope.launch {
             try {
                 val drafts = Gemini.readReceipt(ctx, s, uri)
                 if (drafts.isEmpty()) { toast("No food found on that receipt. Try a clearer photo."); step = Step.Menu }
                 else step = Step.Review(drafts)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 toast(e.message ?: "Something went wrong"); step = Step.Menu
             }
@@ -108,7 +111,16 @@ fun AddFlow(s: Store, onDone: () -> Unit) {
         }
         Step.Manual -> ItemEditor(s, blankItem(s), isNew = true, onDone = onDone)
         is Step.Barcode -> ItemEditor(s, st.item, isNew = true, onDone = onDone)
-        is Step.Working -> Popup({}, dismissable = false) { Loading(st.text) }
+        is Step.Working -> Popup({}, dismissable = false) {
+            var secs by remember { mutableStateOf(0) }
+            LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); secs++ } }
+            Loading(st.text)
+            Text(
+                if (secs < 20) "${secs}s" else "${secs}s · big receipts can take up to a minute",
+                color = pal.muted, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            OutlineButton("Cancel", { job?.cancel(); job = null; step = Step.Menu }, Modifier.align(Alignment.CenterHorizontally), small = true)
+        }
         is Step.Review -> ReviewPopup(st.drafts, onCancel = onDone) { chosen ->
             val first = chosen.indexOfFirst { it.needsAmount }
             if (first < 0) finish(chosen) else step = Step.Amounts(chosen, first)
