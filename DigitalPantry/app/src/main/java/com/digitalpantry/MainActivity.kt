@@ -144,6 +144,12 @@ fun SettingsScreen(s: Store) {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
                     }, small = true, icon = Icons.Rounded.OpenInNew)
                 }
+                var quality by remember { mutableStateOf(s.pref("quality").ifBlank { "quick" }) }
+                Text("Recipe ideas", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip("⚡ Quick", quality == "quick", { quality = "quick"; s.setPref("quality", "quick") })
+                    Chip("🧠 Best (slower)", quality == "best", { quality = "best"; s.setPref("quality", "best") })
+                }
                 Text(if (s.apiKey.isBlank()) "Not set up yet" else "Key saved", color = if (s.apiKey.isBlank()) pal.accent else pal.up, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
         }

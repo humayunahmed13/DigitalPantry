@@ -29,6 +29,9 @@ object Gemini {
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
+    /** Recipe ideas and plans use the quick model unless the user picked "Best" in Settings. */
+    private fun ideas(s: Store) = if (s.pref("quality") == "best") Kind.SMART else Kind.FAST
+
     /**
      * Sends a prompt and returns Gemini's text. With [onText], the answer is streamed and each new
      * piece of text is passed to it as it arrives (on a background thread).
@@ -251,7 +254,7 @@ object Gemini {
             $CARD_LINE
         """.trimIndent()
         var i = 0
-        val n = streamLines(s, Kind.SMART, prompt) { o -> card(s, o, i++)?.let(onRecipe) }
+        val n = streamLines(s, ideas(s), prompt) { o -> card(s, o, i++)?.let(onRecipe) }
         if (n == 0) throw AiException("Gemini didn't return any recipes. Try again.")
     }
 
@@ -268,7 +271,7 @@ object Gemini {
             $CARD_LINE
         """.trimIndent()
         var i = 0
-        val n = streamLines(s, Kind.SMART, prompt) { o ->
+        val n = streamLines(s, ideas(s), prompt) { o ->
             if (i < 7) { val day = i; card(s, o, i++)?.let { onRecipe(it.copy(day = t + day)) } }
         }
         if (n == 0) throw AiException("Gemini didn't return a plan. Try again.")
