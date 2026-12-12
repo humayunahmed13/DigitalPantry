@@ -389,7 +389,8 @@ object Gemini {
         val prompt = """
             This photo shows the packaging of "$name": a nutrition table and/or ingredients list. Read it and answer with JSON only:
             {"name":"","brand":"","nutri":"a|b|c|d|e","nova":1,"additives":["e471"],"allergens":["milk"],"ingredients":"full ingredients text",
-            "kcal":0,"fat":0,"saturates":0,"sugars":0,"salt":0,"fibre":0,"protein":0}
+            "kcal":0,"fat":0,"saturates":0,"sugars":0,"salt":0,"fibre":0,"protein":0,"category":"en:breakfast-cereals"}
+            "category" is the most specific Open Food Facts category tag for this kind of product (e.g. "en:crisps", "en:yogurts").
             Rules: nutrition values are per 100 g or 100 ml (convert if the label shows per serving); use null when not shown.
             "additives" lists E-numbers in lower case (convert names like "sodium benzoate" to "e211").
             "nutri" is your best estimate of the Nutri-Score grade from the values. "nova" is the NOVA processing group 1-4.
@@ -398,6 +399,17 @@ object Gemini {
         val o = parseJson(ask(s, Kind.FAST, prompt, json = true, imageB64 = img))
         if (o.has("error")) throw AiException("Couldn't find a food label in that photo.")
         return HealthInfo.from(o.put("source", "Label photo").put("name", o.optString("name").ifBlank { name }))
+    }
+
+    /** Real UK products that are a healthier swap for [h], by name, to look up on Open Food Facts. */
+    suspend fun healthierSwaps(s: Store, h: HealthInfo): List<String> {
+        val prompt = """
+            Suggest 6 specific products sold in UK supermarkets that are a healthier swap for "${h.brand} ${h.name}".
+            Same kind of product (a cereal for a cereal, crisps for crisps), but less processed and lower in sugar, salt
+            and saturated fat, with fewer additives. Use real product names as printed on the pack, brand first.
+            Answer with JSON only: {"products":["Brand Product name"]}
+        """.trimIndent()
+        return parseJson(ask(s, Kind.FAST, prompt, json = true)).optJSONArray("products").strings().take(6)
     }
 
     /** Writes the method for a recipe card. */

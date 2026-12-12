@@ -86,8 +86,21 @@ fun HealthPopup(s: Store, itemId: Long, onClose: () -> Unit) {
         }
     }
 
+    // Same-category products from Open Food Facts; if there's no category (e.g. a label photo) or nothing
+    // better there, Gemini names healthier swaps and each is looked up so its score is real.
     LaunchedEffect(item.info) {
-        if (h != null && h.source == "Open Food Facts" && alts == null) alts = FoodFacts.alternatives(h)
+        if (h == null || alts != null) return@LaunchedEffect
+        var found = FoodFacts.alternatives(h)
+        if (found.isEmpty() && s.apiKey.isNotBlank()) {
+            val mine = HealthScore.score(h)
+            found = runCatching { Gemini.healthierSwaps(s, h) }.getOrDefault(emptyList())
+                .mapNotNull { FoodFacts.byName(it) }
+                .filter { it.second > mine }
+                .distinctBy { it.first.lowercase(Locale.UK) }
+                .sortedByDescending { it.second }
+                .take(4)
+        }
+        alts = found
     }
 
     Popup(onClose) {
@@ -189,6 +202,14 @@ fun HealthPopup(s: Store, itemId: Long, onClose: () -> Unit) {
             Text(h.ingredients, fontSize = 14.sp, color = pal.muted)
         }
 
+        if (alts == null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = pal.accent, strokeWidth = 3.dp)
+                Text("Finding healthier picks…", color = pal.muted, fontSize = 14.sp)
+            }
+        } else if (alts?.isEmpty() == true && HealthScore.score(h) < 75) {
+            Text("No healthier picks found for this one.", color = pal.muted, fontSize = 14.sp)
+        }
         if (!alts.isNullOrEmpty()) {
             Text("Healthier picks", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
             alts?.forEach { (name, sc) ->

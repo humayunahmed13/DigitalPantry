@@ -235,6 +235,17 @@ object FoodFacts {
         }.getOrNull()
     }
 
+    /** Finds a product by name and returns it with its score, or null if it isn't in Open Food Facts. */
+    suspend fun byName(name: String): Pair<String, Int>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = java.net.URLEncoder.encode(name, "UTF-8")
+            val o = get("https://world.openfoodfacts.org/cgi/search.pl?search_terms=$q&search_simple=1&json=1&page_size=3&fields=$FIELDS")
+            o.optJSONArray("products").objects().map { toInfo(it) }
+                .firstOrNull { it.name.isNotBlank() && (it.nutri.isNotEmpty() || it.nova > 0) }
+                ?.let { (if (it.brand.isNotBlank()) "${it.brand} ${it.name}" else it.name) to HealthScore.score(it) }
+        }.getOrNull()
+    }
+
     /** Products in the same category that score higher, sold in the UK. */
     suspend fun alternatives(h: HealthInfo): List<Pair<String, Int>> = withContext(Dispatchers.IO) {
         if (h.category.isBlank()) return@withContext emptyList()
