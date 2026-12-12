@@ -117,6 +117,7 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
     var score by remember { mutableStateOf(start.score) }
     var touched by remember { mutableStateOf(!isNew || start.name.isNotBlank()) }
     var useSome by remember { mutableStateOf("") }
+    var picking by remember { mutableStateOf(false) }
 
     Popup(onDone, if (isNew) "Add food" else "Edit item") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -142,17 +143,22 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
         }
         Text("Use by", fontWeight = FontWeight.Bold)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlineButton("−", { exp -= 1; touched = true }, small = true)
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(dayLabel(exp), fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text(
-                    (exp - today()).let { d -> if (d < 0) "${-d} days ago" else if (d == 0L) "today" else "in $d days" },
-                    color = p.muted, fontSize = 13.sp,
-                )
+            Sticker(Modifier.weight(1f), radius = 14.dp, shadow = 3.dp, onClick = { picking = true }) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.CalendarMonth, null, tint = p.accent)
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text(dayLabel(exp), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            (exp - today()).let { d -> if (d < 0) "${-d} days ago" else if (d == 0L) "today" else "in $d days" },
+                            color = p.muted, fontSize = 13.sp,
+                        )
+                    }
+                }
             }
-            OutlineButton("+", { exp += 1; touched = true }, small = true)
+            OutlineButton("+1", { exp += 1; touched = true }, small = true)
             OutlineButton("+7", { exp += 7; touched = true }, small = true)
         }
+        if (picking) DatePopup(exp, { picking = false }) { exp = it; touched = true; picking = false }
         if (!isNew) {
             Text("Used some?", fontWeight = FontWeight.Bold)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

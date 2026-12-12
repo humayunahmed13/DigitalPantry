@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -45,6 +46,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val store = Store(applicationContext)
         if (store.notify) Notify.schedule(applicationContext)
@@ -130,7 +132,8 @@ private fun BottomTabs(tab: Int, onTab: (Int) -> Unit) {
     )
     Column(Modifier.fillMaxWidth().background(p.surface).navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.ink))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+        // Extra side and bottom room so curved screen corners don't clip the outer tabs.
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             tabs.forEach { (label, icon, i) -> TabItem(label, icon, tab == i) { onTab(i) } }
         }
     }
@@ -146,9 +149,9 @@ private fun TabItem(label: String, icon: ImageVector, on: Boolean, onClick: () -
         Box(
             Modifier.clip(CircleShape).background(if (on) p.pop else Color.Transparent)
                 .border(2.dp, if (on) p.ink else Color.Transparent, CircleShape)
-                .padding(horizontal = 14.dp, vertical = 5.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
         ) { Icon(icon, label, tint = if (on) Color(0xFF15172B) else p.muted) }
-        Text(label, fontSize = 12.sp, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold, color = if (on) p.ink else p.muted)
+        Text(label, fontSize = 11.sp, maxLines = 1, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold, color = if (on) p.ink else p.muted)
     }
 }
 

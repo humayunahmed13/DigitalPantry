@@ -14,7 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
-class AiException(msg: String) : Exception(msg)
+class AiException(msg: String, val code: Int = 0) : Exception(msg)
 
 object Gemini {
     /**
@@ -70,10 +70,10 @@ object Gemini {
                 code == 200 -> { s.setPref("model_" + kind.name, m); return@withContext text }
                 code == 404 -> { last = AiException("Model $m not found"); continue }
                 code == 400 && text.contains("API key", true) -> throw AiException("That Gemini key isn't valid. Check it in Settings.")
-                code == 403 -> throw AiException("Gemini refused the key (403). Make sure the Generative Language API is enabled for it.")
-                code == 429 -> throw AiException("Gemini's free limit is busy. Try again in a minute.")
+                code == 403 -> throw AiException("Gemini refused the key (403): " + errorMessage(text).take(140), 403)
+                code == 429 -> throw AiException("Gemini's free limit was hit: " + errorMessage(text).take(140), 429)
                 code >= 500 -> { last = AiException("Gemini is having a moment ($code). Try again."); continue }
-                else -> throw AiException("Gemini error $code: " + errorMessage(text))
+                else -> throw AiException("Gemini error $code: " + errorMessage(text), code)
             }
         }
         throw last
@@ -314,11 +314,15 @@ object Gemini {
             ings = r.ings.map { ing -> ing.copy(pantryId = s.items.firstOrNull { it.name.contains(ing.name, true) || ing.name.contains(it.name, true) }?.id) })
     }
 
-    /** Looks up current prices on the chosen supermarket's website using Google Search. */
-    suspend fun prices(s: Store, list: List<ShopItem>, onPrice: (String, Double?, String, String) -> Unit) {
+    /**
+     * Prices for the shopping list. First searches the supermarket's site through Google (live prices).
+     * Google Search grounding has a much smaller free allowance than normal Gemini use, so when it's
+     * used up this falls back to Gemini's own typical-price estimate, marked as an estimate.
+     */
+    suspend fun prices(s: Store, list: List<ShopItem>, onPrice: (String, Double?, String, String, Boolean) -> Unit): Boolean {
         val shop = s.supermarket
         val lines = list.joinToString("\n") { "- " + it.name + (it.amount?.let { a -> " (" + Units.show(a, it.unit) + ")" } ?: "") }
-        val prompt = """
+        val live = """
             Search ${shop}'s UK grocery website (${supermarketSite(shop)}) for each item below and find the closest matching
             product and its current price in GBP. Prefer ${shop}'s own-brand in the nearest pack size. Use Google Search.
             Items:
@@ -327,11 +331,27 @@ object Gemini {
             {"name":"<item name exactly as given above>","product":"${shop} Butter 250g","price":1.85,"url":"https://..."}
             Use "price": null if you can't find it.
         """.trimIndent()
-        val n = streamLines(s, Kind.SMART, prompt, search = true) { o ->
+        fun take(est: Boolean): (JSONObject) -> Unit = { o ->
             val price = if (o.isNull("price")) null else o.optDouble("price").takeIf { !it.isNaN() && it > 0 }
-            onPrice(o.optString("name"), price, o.optString("product"), o.optString("url"))
+            onPrice(o.optString("name"), price, o.optString("product"), if (est) "" else o.optString("url"), est)
         }
-        if (n == 0) throw AiException("Couldn't find prices right now. Try again later.")
+        for (kind in listOf(Kind.SMART, Kind.FAST)) {
+            try {
+                if (streamLines(s, kind, live, search = true, onObject = take(false)) > 0) return false
+            } catch (e: AiException) {
+                if (e.code != 429 && e.code != 403 && e.code != 400) throw e
+            }
+        }
+        val estimate = """
+            You know typical UK supermarket prices. Estimate the current price at $shop for each item below,
+            for ${shop}'s own-brand in the nearest usual pack size.
+            Items:
+            $lines
+            Write ONE line of compact JSON per item, nothing else (no markdown, no array):
+            {"name":"<item name exactly as given above>","product":"${shop} Butter 250g","price":1.85}
+        """.trimIndent()
+        if (streamLines(s, Kind.FAST, estimate, onObject = take(true)) == 0) throw AiException("Couldn't price the list right now. Try again later.")
+        return true
     }
 
     /** Writes the method for a recipe card. */

@@ -135,7 +135,7 @@ class Sync(ctx: Context, private val s: Store, private val scope: CoroutineScope
         val o = JSONObject(text)
         rememberEmail(mail)
         if (o.has("access_token")) { saveSession(o); afterSignIn(); "Account created ✓" }
-        else "Check your email and tap the confirm link, then come back and sign in."
+        else "Check your email and tap the confirm link. If it opens a page that won't load, that's fine — you're confirmed. Then come back and sign in."
     }
 
     suspend fun signIn(mail: String, password: String): String = io {

@@ -223,8 +223,10 @@ data class ShopItem(
     val link: String = "",
     val from: String = "",
     val pantryId: Long? = null,
+    /** True when the price is Gemini's estimate rather than found on the supermarket's site. */
+    val estimate: Boolean = false,
 ) {
-    fun json(): JSONObject = JSONObject().put("id", id).put("n", name).put("a", amount ?: JSONObject.NULL).put("u", unit)
+    fun json(): JSONObject = JSONObject().put("est", estimate).put("id", id).put("n", name).put("a", amount ?: JSONObject.NULL).put("u", unit)
         .put("em", emoji).put("c", category).put("ck", checked).put("p", price ?: JSONObject.NULL)
         .put("pr", product).put("l", link).put("f", from).put("pid", pantryId ?: JSONObject.NULL)
 
@@ -236,6 +238,7 @@ data class ShopItem(
             if (o.isNull("p")) null else o.optDouble("p").takeIf { !it.isNaN() },
             o.optString("pr"), o.optString("l"), o.optString("f"),
             if (o.isNull("pid")) null else o.optLong("pid"),
+            o.optBoolean("est"),
         )
     }
 }

@@ -194,9 +194,9 @@ class Store(ctx: Context) {
         saveShopping()
     }
 
-    fun setPrice(name: String, price: Double?, product: String, link: String) {
+    fun setPrice(name: String, price: Double?, product: String, link: String, estimate: Boolean) {
         val i = shopping.indexOfFirst { it.name.equals(name.trim(), true) }
-        if (i >= 0) { shopping[i] = shopping[i].copy(price = price, product = product, link = link); saveShopping() }
+        if (i >= 0) { shopping[i] = shopping[i].copy(price = price, product = product, link = link, estimate = estimate); saveShopping() }
     }
 
     // ---------- Favourites ----------

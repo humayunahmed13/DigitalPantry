@@ -57,7 +57,10 @@ fun ShoppingScreen(s: Store) {
         pricing = true
         scope.launch {
             try {
-                Gemini.prices(s, open) { n, price, product, link -> s.setPrice(n, price, product, link) }
+                val estimated = Gemini.prices(s, open) { n, price, product, link, est -> s.setPrice(n, price, product, link, est) }
+                if (estimated) Toast.makeText(
+                    ctx, "Live price search is over Google's free limit for now, so these are Gemini's estimates.", Toast.LENGTH_LONG,
+                ).show()
             } catch (e: Exception) {
                 Toast.makeText(ctx, e.message ?: "Couldn't check prices", Toast.LENGTH_LONG).show()
             }
@@ -110,7 +113,8 @@ fun ShoppingScreen(s: Store) {
                     Column(Modifier.weight(1f)) {
                         Text("About ${money(priced.sum())}", fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, color = pal.bg)
                         Text(
-                            "${priced.size} of ${open.size} items priced at ${s.supermarket} · prices are approximate",
+                            "${priced.size} of ${open.size} items priced at ${s.supermarket} · " +
+                                if (open.any { it.price != null && it.estimate }) "includes estimates" else "prices are approximate",
                             color = pal.bg.copy(alpha = 0.75f), fontSize = 13.sp,
                         )
                     }
@@ -164,7 +168,8 @@ private fun ShopRow(s: Store, x: ShopItem) {
             }
             if (x.price != null && !x.checked) {
                 Text(
-                    money(x.price), fontWeight = FontWeight.ExtraBold,
+                    (if (x.estimate) "~" else "") + money(x.price), fontWeight = FontWeight.ExtraBold,
+                    color = if (x.estimate) p.muted else p.ink,
                     modifier = Modifier.clip(CircleShape).clickable(enabled = x.link.startsWith("http")) {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(x.link)))
                     }.padding(6.dp),
