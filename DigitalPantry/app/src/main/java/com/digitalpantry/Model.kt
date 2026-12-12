@@ -52,6 +52,8 @@ data class Draft(
     val suggestUnit: String,
     val barcode: String = "",
     val info: String = "",
+    /** What was paid for this line on the receipt. */
+    val price: Double? = null,
 ) {
     val needsAmount get() = amount == null
 }
@@ -297,4 +299,41 @@ fun Recipe.shareText(): String = buildString {
         steps.forEachIndexed { i, st -> append("${i + 1}. $st\n") }
     }
     append("\nShared from Digital Pantry")
+}
+
+/** One priced line from a receipt. */
+data class ReceiptLine(val name: String, val price: Double, val amount: Double?, val unit: String, val category: String) {
+    fun json(): JSONObject = JSONObject().put("n", name).put("p", price).put("a", amount ?: JSONObject.NULL).put("u", unit).put("c", category)
+
+    /** Price per kg / litre / item, when the pack size is known. */
+    val unitPrice: Pair<Double, String>? get() = amount?.takeIf { it > 0 }?.let {
+        when (unit) { "g" -> price / it * 1000 to "kg"; "ml" -> price / it * 1000 to "L"; else -> price / it to "each" }
+    }
+
+    companion object {
+        fun from(o: JSONObject) = ReceiptLine(
+            o.getString("n"), o.optDouble("p", 0.0),
+            if (o.isNull("a")) null else o.optDouble("a").takeIf { !it.isNaN() }, o.optString("u", "pcs"), o.optString("c", "Other"),
+        )
+    }
+}
+
+/** A shopping trip: from a scanned receipt, or typed in by hand. */
+data class Receipt(val id: Long, val store: String, val day: Long, val total: Double, val lines: List<ReceiptLine>, val manual: Boolean = false) {
+    fun json(): JSONObject = JSONObject().put("id", id).put("s", store).put("d", day).put("t", total)
+        .put("l", JSONArray(lines.map { it.json() })).put("m", manual)
+
+    companion object {
+        fun from(o: JSONObject) = Receipt(
+            o.getLong("id"), o.optString("s", "Shop"), o.getLong("d"), o.optDouble("t", 0.0),
+            o.optJSONArray("l").objects().map { ReceiptLine.from(it) }, o.optBoolean("m"),
+        )
+    }
+}
+
+/** Matches "TESCO STORES LTD" etc. to the supermarket list. */
+fun normaliseStore(raw: String): String {
+    val r = raw.lowercase(Locale.UK)
+    return SUPERMARKETS.firstOrNull { r.contains(it.lowercase(Locale.UK).removeSuffix("'s").removeSuffix("s")) }
+        ?: raw.trim().replaceFirstChar { it.titlecase(Locale.UK) }.ifBlank { "Shop" }
 }

@@ -131,6 +131,8 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit, onIde
     var desserts by remember { mutableStateOf(s.pref("planDesserts") == "1") }
     var highProtein by remember { mutableStateOf(s.pref("planProtein") == "1") }
     var meals by remember { mutableStateOf(s.pref("planMeals").toIntOrNull() ?: 5) }
+    var picking by remember { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
     val t = today()
     val dinners = s.plan.filter { !it.isDessert }
     val sweets = s.plan.filter { it.isDessert }
@@ -198,7 +200,12 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit, onIde
                 }
             }
         }
-        item { OutlineButton("Add from recipe ideas", onIdeas, Modifier.fillMaxWidth(), small = true, icon = Icons.Rounded.Add) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlineButton("From ideas", onIdeas, Modifier.weight(1f), small = true, icon = Icons.Rounded.Add)
+                OutlineButton("My recipes", { picking = true }, Modifier.weight(1f), small = true, icon = Icons.Rounded.Favorite)
+            }
+        }
         if (busy && s.plan.isEmpty()) item { Loading("Planning your week…") }
         else if (s.plan.isEmpty() && s.apiKey.isNotBlank()) item {
             Empty("🍲", "No meals planned yet", "Pick how many meals you want, or add ideas from the Recipes tab.")
@@ -228,6 +235,8 @@ fun PlanScreen(s: Store, onOpen: (Recipe) -> Unit, onSettings: () -> Unit, onIde
             }
         }
     }
+    if (picking) FavouritesPicker(s, { picking = false; writing = true }) { picking = false }
+    if (writing) RecipeEditor(s) { r -> writing = false; if (r != null && !s.inPlan(r)) s.togglePlan(r) }
 }
 
 private fun dayName(d: Long, t: Long) = when (d) {
@@ -239,14 +248,33 @@ private fun dayName(d: Long, t: Long) = when (d) {
 /** One planned meal: the recipe card plus how many days it covers. */
 @Composable
 private fun PlanMeal(s: Store, r: Recipe, label: String, onOpen: (Recipe) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var swapping by remember(r.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         RecipeCard(s, r, ai = false, dayTag = label) { onOpen(r) }
         Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (r.isDessert) "Make it for" else "Covers", color = pal.muted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(if (r.isDessert) "For" else "Covers", color = pal.muted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Spacer(Modifier.width(8.dp))
             Stepper(r.days, 1, 7, suffix = if (r.days == 1) " day" else " days") { s.setPlanDays(r.id, it) }
             Spacer(Modifier.weight(1f))
-            TextButton({ s.removeFromPlan(r.id) }) { Text("Remove", color = pal.accent, fontWeight = FontWeight.Bold) }
+            if (s.apiKey.isNotBlank()) {
+                if (swapping) CircularProgressIndicator(Modifier.padding(8.dp).size(22.dp), color = pal.accent, strokeWidth = 3.dp)
+                else IconButton({
+                    swapping = true
+                    scope.launch {
+                        try {
+                            val n = Gemini.swap(s, r)
+                            s.replaceInPlan(r.id, n)
+                            Toast.makeText(ctx, "Swapped for ${n.title}", Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(ctx, e.message ?: "Couldn't swap", Toast.LENGTH_LONG).show()
+                        }
+                        swapping = false
+                    }
+                }) { Icon(Icons.Rounded.Autorenew, "Swap for a different recipe", tint = pal.down) }
+            }
+            IconButton({ s.removeFromPlan(r.id) }) { Icon(Icons.Rounded.Close, "Remove from plan", tint = pal.accent) }
         }
     }
 }

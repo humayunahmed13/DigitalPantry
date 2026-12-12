@@ -39,6 +39,7 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
     var searched by rememberSaveable { mutableStateOf("") }
     val filters = remember { mutableStateListOf<String>() }
     var importing by remember { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun go(label: String, block: suspend () -> Unit) {
@@ -118,6 +119,7 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
             favMode -> item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlineButton("Import from photo", { importing = true }, small = true, icon = Icons.Rounded.PhotoCamera)
+                    OutlineButton("Write one", { writing = true }, small = true, icon = Icons.Rounded.Edit)
                 }
             }
             s.items.isEmpty() && searched.isEmpty() -> item {
@@ -167,6 +169,7 @@ fun RecipesScreen(s: Store, onOpen: (Recipe) -> Unit, onAdd: () -> Unit, onSetti
         if (busy) item { Loading(if (list.isEmpty()) "Looking for recipes…" else "More coming…") }
     }
 
+    if (writing) RecipeEditor(s) { r -> writing = false; if (r != null) onOpen(r) }
     if (importing) Popup({ importing = false }, "Import a recipe") {
         Text("Snap a page from a cookbook, a magazine, a screen or a handwritten card. I'll copy it into your favourites.", color = pal.muted)
         PopButton("Take a photo", {
@@ -369,5 +372,76 @@ private fun Nutrient(modifier: Modifier, value: String, label: String) {
     ) {
         Text(value, fontFamily = Display, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
         Text(label, color = pal.muted, fontSize = 12.sp)
+    }
+}
+
+/** Type in your own recipe. Ingredients one per line, e.g. "200 g chicken" or "2 onions". */
+@Composable
+fun RecipeEditor(s: Store, onDone: (Recipe?) -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var emoji by remember { mutableStateOf("🍲") }
+    var minutes by remember { mutableStateOf("30") }
+    var servings by remember { mutableStateOf(s.servings) }
+    var ings by remember { mutableStateOf("") }
+    var steps by remember { mutableStateOf("") }
+    var dessert by remember { mutableStateOf(false) }
+
+    Popup({ onDone(null) }, "Write a recipe") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(76.dp)) { Field(emoji, { emoji = it.take(2) }, "Icon") }
+            Spacer(Modifier.width(8.dp))
+            Field(title, { title = it }, "Recipe name", placeholder = "e.g. Mum's chicken curry")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.width(110.dp)) { Field(minutes, { minutes = it.filter { c -> c.isDigit() } }, "Minutes", number = true) }
+            Text("Serves", fontWeight = FontWeight.Bold)
+            Stepper(servings, 1, 12) { servings = it }
+        }
+        Chip("🍰 It's a dessert", dessert, { dessert = !dessert })
+        Field(ings, { ings = it }, "Ingredients (one per line)", singleLine = false, placeholder = "500 g chicken thighs\n2 onions\n1 tbsp curry powder")
+        Field(steps, { steps = it }, "Method (one step per line)", singleLine = false, placeholder = "Fry the onions until soft.\nAdd the chicken…")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ onDone(null) }) { Text("Cancel", color = pal.muted, fontWeight = FontWeight.Bold) }
+            PopButton("Save", {
+                val parsed = ings.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { parseIngredient(s, it) }
+                val r = Recipe(
+                    "fav-${System.currentTimeMillis()}", title.trim(), emoji.ifBlank { "🍲" }, minutes.toIntOrNull() ?: 30, servings,
+                    parsed, steps.lines().map { it.trim() }.filter { it.isNotEmpty() }, 0, 0, 0, 0,
+                    listOf("my recipe") + if (dessert) listOf("dessert") else emptyList(), "",
+                )
+                s.addFavourite(r); onDone(r)
+            }, icon = Icons.Rounded.Check, enabled = title.isNotBlank() && ings.isNotBlank())
+        }
+    }
+}
+
+/** "200 g chicken", "2 onions", "1.5kg potatoes" -> an ingredient linked to the pantry if it's there. */
+fun parseIngredient(s: Store, line: String): Ing {
+    val m = Regex("""^([\d.,/]+)\s*(kg|g|ml|l|tbsp|tsp|cups?|pcs|x)?\b\s*(?:of\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(line)
+    val name = (m?.groupValues?.get(3) ?: line).trim()
+    val qty = m?.groupValues?.get(1)?.replace(",", ".")?.let { q ->
+        if (q.contains("/")) q.split("/").let { (a, b) -> (a.toDoubleOrNull() ?: 0.0) / (b.toDoubleOrNull() ?: 1.0) } else q.toDoubleOrNull()
+    }
+    val norm = qty?.let { Units.norm(it, m.groupValues[2].ifBlank { "pcs" }) }
+    val item = s.items.firstOrNull { it.name.contains(name, true) || name.contains(it.name, true) }
+    return Ing(name, norm?.first, norm?.second ?: "pcs", item?.id)
+}
+
+/** Pick from favourites and your own recipes to add to the plan. */
+@Composable
+fun FavouritesPicker(s: Store, onWrite: () -> Unit, onClose: () -> Unit) {
+    Popup(onClose, "Add to this week") {
+        OutlineButton("Write a new recipe", onWrite, Modifier.fillMaxWidth(), small = true, icon = Icons.Rounded.Edit)
+        if (s.favourites.isEmpty()) Text("No favourites yet. Tap ❤️ on any recipe, import one from a photo, or write your own.", color = pal.muted)
+        s.favourites.forEach { r ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(r.emoji, fontSize = 22.sp)
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    Text(r.title, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text((if (r.isMine) "My recipe · " else "") + "${r.minutes} min", color = pal.muted, fontSize = 13.sp)
+                }
+                PlanButton(s, r)
+            }
+        }
     }
 }

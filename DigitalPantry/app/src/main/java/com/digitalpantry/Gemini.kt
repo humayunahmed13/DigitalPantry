@@ -157,7 +157,8 @@ object Gemini {
 
     // ---------- Receipts ----------
 
-    suspend fun readReceipt(ctx: Context, s: Store, uri: Uri): List<Draft> {
+    /** Reads a receipt photo: the food items for the pantry, plus the shop, date, total and prices for spending. */
+    suspend fun readReceipt(ctx: Context, s: Store, uri: Uri): Pair<List<Draft>, Receipt?> {
         val img = withContext(Dispatchers.IO) { jpegBase64(ctx, uri) }
         val prompt = """
             This is a photo of a grocery receipt (probably UK). List every food or drink item bought, plus cooking ingredients.
@@ -170,14 +171,17 @@ object Gemini {
             "suggestAmount"/"suggestUnit". Single whole items sold one at a time (a cucumber, a lettuce) can be 1 pcs.
             Convert kg to g, litres and pints to ml.
             Today is ${dayLabel(today())}.
+            Also read the shop name, the date printed on the receipt (YYYY-MM-DD) and the final total paid in GBP.
+            For each item, "price" is what was paid for that line in GBP (after multipliers, before multi-buy savings).
             Answer with JSON only:
-            {"items":[{"name":"Butter","emoji":"🧈","category":"Dairy & eggs","amount":250,"unit":"g",
+            {"store":"Tesco","date":"2026-12-12","total":23.45,
+            "items":[{"name":"Butter","emoji":"🧈","category":"Dairy & eggs","amount":250,"unit":"g","price":1.85,
             "suggestAmount":null,"suggestUnit":"g","shelfLifeDays":30,"healthScore":25}]}
             category must be one of: ${CATEGORIES.joinToString(", ")}.
             shelfLifeDays = typical days until it should be used if stored properly. healthScore 0-100 (fresh veg ~95, sweets ~10).
         """.trimIndent()
         val res = parseJson(ask(s, Kind.FAST, prompt, json = true, imageB64 = img))
-        return res.optJSONArray("items").objects().mapNotNull { o ->
+        val drafts = res.optJSONArray("items").objects().mapNotNull { o ->
             val name = o.optString("name").trim()
             if (name.isEmpty()) return@mapNotNull null
             val rawAmount = if (o.isNull("amount")) null else o.optDouble("amount").takeIf { !it.isNaN() && it > 0 }
@@ -195,8 +199,15 @@ object Gemini {
                 score = o.optInt("healthScore", g.score).coerceIn(0, 100),
                 suggestAmount = sugN?.first,
                 suggestUnit = sugN?.second ?: "g",
+                price = if (o.isNull("price")) null else o.optDouble("price").takeIf { !it.isNaN() && it >= 0 },
             )
         }
+        val lines = drafts.filter { it.price != null }.map { ReceiptLine(it.name, it.price ?: 0.0, it.amount, it.unit, it.category) }
+        val day = runCatching { java.time.LocalDate.parse(res.optString("date")).toEpochDay() }.getOrNull()
+            ?.takeIf { it in (today() - 400)..today() } ?: today()
+        val total = res.optDouble("total").takeIf { !it.isNaN() && it > 0 } ?: lines.sumOf { it.price }
+        val receipt = if (total > 0) Receipt(System.currentTimeMillis(), normaliseStore(res.optString("store")), day, total, lines) else null
+        return drafts to receipt
     }
 
     private fun jpegBase64(ctx: Context, uri: Uri): String {
@@ -291,6 +302,24 @@ object Gemini {
         var i = 0
         val n = streamLines(s, ideas(s), prompt) { o -> card(s, o, i++)?.let { onRecipe(it.copy(id = "plan-${System.currentTimeMillis()}-$i")) } }
         if (n == 0) throw AiException("Gemini didn't return a plan. Try again.")
+    }
+
+    /** One different recipe to replace [old] in the plan, avoiding anything already planned. */
+    suspend fun swap(s: Store, old: Recipe): Recipe {
+        val avoid = (s.plan.map { it.title } + old.title).distinct().joinToString(", ")
+        val prompt = """
+            You are a friendly meal planner. The user wants to swap "${old.title}" out of this week's plan for something different.
+            Suggest exactly 1 ${if (old.isDessert) "dessert" else "dinner"} recipe. Don't suggest any of: $avoid.
+            Make it clearly different from "${old.title}" (different main ingredient or cuisine).
+            ${context(s)}
+            Use pantry items where they fit, especially ones expiring soon.
+            $CARD_LINE
+        """.trimIndent()
+        // One recipe, so no streaming: ask for a single JSON object.
+        val o = parseJson(ask(s, ideas(s), prompt, json = true)).let { it.optJSONArray("items")?.optJSONObject(0) ?: it.optJSONArray("recipes")?.optJSONObject(0) ?: it }
+        val r = card(s, o, 0) ?: throw AiException("Couldn't find a swap. Try again.")
+        return r.copy(id = "plan-${System.currentTimeMillis()}", days = old.days,
+            tags = if (old.isDessert && !r.isDessert) r.tags + "dessert" else r.tags)
     }
 
     /** Reads a photo of a recipe (cookbook, magazine, handwritten card) into a full recipe. */

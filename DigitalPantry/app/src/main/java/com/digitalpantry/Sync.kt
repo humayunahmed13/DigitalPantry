@@ -251,7 +251,7 @@ class Sync(ctx: Context, private val s: Store, private val scope: CoroutineScope
             val isDirty = synchronized(dirty) { kind in dirty }
             if (isDirty || (!merge && updated == stamp(kind))) continue
             var data = row.opt("data") ?: continue
-            if (merge && (kind == "items" || kind == "shopping") && data is JSONArray) {
+            if (merge && (kind == "items" || kind == "shopping" || kind == "receipts") && data is JSONArray) {
                 val before = data.length()
                 data = withContext(Dispatchers.Main) { s.mergeInto(kind, data as JSONArray) }
                 if ((data as JSONArray).length() > before) toPush += kind

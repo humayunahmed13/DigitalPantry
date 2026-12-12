@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -37,6 +38,8 @@ fun ShoppingScreen(s: Store) {
     var amount by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("pcs") }
     var pricing by remember { mutableStateOf(false) }
+    var view by rememberSaveable { mutableStateOf("list") }
+    val spend = remember { SpendState() }
 
     val open = s.shopping.filter { !it.checked }
     val done = s.shopping.filter { it.checked }
@@ -82,7 +85,22 @@ fun ShoppingScreen(s: Store) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { Logo() }
-        item { Heading("Shopping list", if (open.isEmpty()) "Nothing to buy" else "${open.size} to buy") }
+        item {
+            Heading(
+                if (view == "list") "Shopping list" else "Spending",
+                if (view == "spend") "What you've spent on groceries" else if (open.isEmpty()) "Nothing to buy" else "${open.size} to buy",
+            )
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("🛒 List", view == "list", { view = "list" })
+                Chip("💷 Spending", view == "spend", { view = "spend" })
+            }
+        }
+        if (view == "spend") {
+            spendingSection(s, spend)
+            return@LazyColumn
+        }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(SUPERMARKETS) { m -> Chip(m, s.supermarket == m, { s.updateSupermarket(m) }) }
@@ -139,6 +157,7 @@ fun ShoppingScreen(s: Store) {
             items(done, key = { it.id }) { x -> ShopRow(s, x) }
         }
     }
+    SpendingPopups(s, spend)
 }
 
 @Composable
@@ -159,9 +178,11 @@ private fun ShopRow(s: Store, x: ShopItem) {
                     textDecoration = if (x.checked) TextDecoration.LineThrough else null,
                     color = if (x.checked) p.muted else p.ink,
                 )
+                val paid = if (x.price == null && !x.checked) s.lastPaid(x.name) else null
                 val sub = listOfNotNull(
                     x.amount?.let { Units.show(it, x.unit) },
                     x.product.takeIf { it.isNotBlank() && !x.checked },
+                    paid?.let { (r, l) -> "last paid ${money(l.price)} at ${r.store}" },
                     x.from.takeIf { it.isNotBlank() }?.let { "for $it" },
                 ).joinToString(" · ")
                 if (sub.isNotEmpty()) Text(sub, color = p.muted, fontSize = 13.sp, maxLines = 2)

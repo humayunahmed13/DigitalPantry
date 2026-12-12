@@ -53,7 +53,12 @@ fun AddFlow(s: Store, onDone: () -> Unit) {
         step = Step.Working("Reading your receipt…")
         job = scope.launch {
             try {
-                val drafts = Gemini.readReceipt(ctx, s, uri)
+                val (drafts, receipt) = Gemini.readReceipt(ctx, s, uri)
+                // Spending is saved straight away, even if not everything goes into the pantry.
+                if (receipt != null) {
+                    if (s.addReceipt(receipt)) toast("Saved ${money(receipt.total)} at ${receipt.store} to your spending")
+                    else toast("This receipt was already saved to your spending")
+                }
                 if (drafts.isEmpty()) { toast("No food found on that receipt. Try a clearer photo."); step = Step.Menu }
                 else step = Step.Review(drafts)
             } catch (e: kotlinx.coroutines.CancellationException) {

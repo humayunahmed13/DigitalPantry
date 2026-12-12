@@ -22,6 +22,7 @@ class Store(ctx: Context) {
     val shopping = mutableStateListOf<ShopItem>()
     val favourites = mutableStateListOf<Recipe>()
     val cardInfo = mutableStateListOf<String>()
+    val receipts = mutableStateListOf<Receipt>()
 
     /** Items that just ran out, waiting for the "add to shopping list?" prompt. */
     val ranOut = mutableStateListOf<Item>()
@@ -56,6 +57,7 @@ class Store(ctx: Context) {
         load("feedback") { feedback += Feedback.from(it) }
         load("shopping") { shopping += ShopItem.from(it) }
         load("favourites") { favourites += Recipe.from(it) }
+        load("receipts") { receipts += Receipt.from(it) }
         diets += (p.getString("diets", "") ?: "").split("|").filter { it.isNotBlank() }
         cardInfo += (p.getString("cardInfo", null) ?: "Time|Calories|Pantry match").split("|").filter { it.isNotBlank() }
         migrateOld(ctx)
@@ -92,16 +94,18 @@ class Store(ctx: Context) {
     private fun feedbackJson() = JSONArray(feedback.map { it.json() })
     private fun shoppingJson() = JSONArray(shopping.map { it.json() })
     private fun favouritesJson() = JSONArray(favourites.map { it.json() })
+    private fun receiptsJson() = JSONArray(receipts.map { it.json() })
+    private fun saveReceipts() { put("receipts", receiptsJson()); changed("receipts") }
     private fun settingsJson() = JSONObject().put("diets", JSONArray(diets.toList())).put("avoid", avoid).put("staples", staples)
         .put("servings", servings).put("supermarket", supermarket).put("key", apiKey)
 
     // ---------- Sync ----------
 
-    val SYNC_KINDS = listOf("items", "shopping", "favourites", "plan", "feedback", "settings")
+    val SYNC_KINDS = listOf("items", "shopping", "favourites", "plan", "feedback", "settings", "receipts")
 
     fun export(kind: String): Any = when (kind) {
         "items" -> itemsJson(); "shopping" -> shoppingJson(); "favourites" -> favouritesJson()
-        "plan" -> planJson(); "feedback" -> feedbackJson(); else -> settingsJson()
+        "plan" -> planJson(); "feedback" -> feedbackJson(); "receipts" -> receiptsJson(); else -> settingsJson()
     }
 
     /** Replaces local data with data from the household, without echoing it back. */
@@ -113,6 +117,7 @@ class Store(ctx: Context) {
                 "shopping" -> { shopping.clear(); (data as JSONArray).objects().forEach { shopping += ShopItem.from(it) }; put("shopping", shoppingJson()) }
                 "favourites" -> { favourites.clear(); (data as JSONArray).objects().forEach { favourites += Recipe.from(it) }; put("favourites", favouritesJson()) }
                 "plan" -> { plan.clear(); (data as JSONArray).objects().forEach { plan += Recipe.from(it) }; put("plan", planJson()) }
+                "receipts" -> { receipts.clear(); (data as JSONArray).objects().forEach { receipts += Receipt.from(it) }; put("receipts", receiptsJson()) }
                 "feedback" -> { feedback.clear(); (data as JSONArray).objects().forEach { feedback += Feedback.from(it) }; put("feedback", feedbackJson()) }
                 "settings" -> {
                     val o = data as JSONObject
@@ -199,6 +204,26 @@ class Store(ctx: Context) {
         if (i >= 0) { shopping[i] = shopping[i].copy(price = price, product = product, link = link, estimate = estimate); saveShopping() }
     }
 
+    // ---------- Receipts, spending and price history ----------
+
+    /** Saves a receipt; returns false if the same one (store, date, total) is already saved. */
+    fun addReceipt(r: Receipt): Boolean {
+        if (receipts.any { it.store == r.store && it.day == r.day && Math.abs(it.total - r.total) < 0.01 }) return false
+        receipts += r; receipts.sortByDescending { it.day }; saveReceipts(); return true
+    }
+
+    fun removeReceipt(r: Receipt) { receipts.removeAll { it.id == r.id }; saveReceipts() }
+
+    /** Every time an item was bought, newest first. */
+    fun priceHistory(name: String): List<Pair<Receipt, ReceiptLine>> {
+        val n = name.lowercase(Locale.UK).trim()
+        return receipts.flatMap { r -> r.lines.filter { it.name.lowercase(Locale.UK).trim() == n }.map { r to it } }
+            .sortedByDescending { it.first.day }
+    }
+
+    fun lastPaid(name: String, store: String? = null): Pair<Receipt, ReceiptLine>? =
+        priceHistory(name).firstOrNull { store == null || it.first.store == store }
+
     // ---------- Favourites ----------
 
     fun isFav(r: Recipe) = favourites.any { it.title.equals(r.title, true) }
@@ -229,6 +254,11 @@ class Store(ctx: Context) {
     }
 
     fun removeFromPlan(id: String) { plan.removeAll { it.id == id }; savePlan() }
+
+    fun replaceInPlan(id: String, r: Recipe) {
+        val i = plan.indexOfFirst { it.id == id }
+        if (i >= 0) { plan[i] = r; savePlan() }
+    }
 
     /** Saves a recipe's method once it has been written, wherever the recipe lives. */
     fun saveSteps(id: String, steps: List<String>) {

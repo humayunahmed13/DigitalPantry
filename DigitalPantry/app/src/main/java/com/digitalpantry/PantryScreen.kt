@@ -147,6 +147,10 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
                 }
             }
         }
+        s.lastPaid(start.name)?.let { (r, l) ->
+            Text("💷 Last paid ${money(l.price)} at ${r.store} on ${dayLabel(r.day)}" + (l.unitPrice?.let { (p2, u) -> " (${money(p2)}/$u)" } ?: ""),
+                color = p.muted, fontSize = 13.sp)
+        }
         Text("How much?", fontWeight = FontWeight.Bold)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Field(amount, { amount = it.filter { c -> c.isDigit() || c == '.' } }, "Amount", Modifier.width(120.dp), number = true)

@@ -27,14 +27,14 @@ import java.util.Locale
 
 /** A month calendar in the app's sticker style, for picking a use-by date. */
 @Composable
-fun DatePopup(start: Long, onDismiss: () -> Unit, onPick: (Long) -> Unit) {
+fun DatePopup(start: Long, onDismiss: () -> Unit, title: String = "Use by", quick: Boolean = true, onPick: (Long) -> Unit) {
     val p = pal
     val t = today()
     var picked by remember { mutableStateOf(start) }
     var month by remember { mutableStateOf(YearMonth.from(LocalDate.ofEpochDay(start))) }
 
-    Popup(onDismiss, "Use by") {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Popup(onDismiss, title) {
+        if (quick) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("Today" to 0L, "+3 days" to 3L, "+1 week" to 7L, "+1 month" to 30L).forEach { (label, d) ->
                 Chip(label, picked == t + d, { picked = t + d; month = YearMonth.from(LocalDate.ofEpochDay(t + d)) })
             }
