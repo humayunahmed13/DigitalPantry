@@ -21,14 +21,20 @@ data class Item(
     val unit: String,
     val exp: Long,
     val score: Int,
+    val barcode: String = "",
+    /** Product health details (HealthInfo as JSON), once looked up. */
+    val info: String = "",
 ) {
     fun json(): JSONObject = JSONObject().put("id", id).put("n", name).put("em", emoji).put("c", category)
-        .put("a", amount).put("u", unit).put("e", exp).put("s", score)
+        .put("a", amount).put("u", unit).put("e", exp).put("s", score).put("bc", barcode).put("hi", info)
+
+    val health: HealthInfo? get() = if (info.isBlank()) null else runCatching { HealthInfo.from(JSONObject(info)) }.getOrNull()
 
     companion object {
         fun from(o: JSONObject) = Item(
             o.getLong("id"), o.getString("n"), o.optString("em", "🥫"), o.optString("c", "Other"),
             o.optDouble("a", 1.0), o.optString("u", "pcs"), o.getLong("e"), o.optInt("s", 50),
+            o.optString("bc"), o.optString("hi"),
         )
     }
 }
@@ -44,6 +50,8 @@ data class Draft(
     val score: Int,
     val suggestAmount: Double?,
     val suggestUnit: String,
+    val barcode: String = "",
+    val info: String = "",
 ) {
     val needsAmount get() = amount == null
 }

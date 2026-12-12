@@ -79,7 +79,7 @@ fun AddFlow(s: Store, onDone: () -> Unit) {
                 scope.launch {
                     val d = FoodFacts.lookup(raw)
                     if (d == null) toast("Couldn't find that product. Type it in instead.")
-                    val start = if (d == null) blankItem(s) else Item(s.newId(), d.name, d.emoji, d.category, d.amount ?: 0.0, d.unit, today() + d.days, d.score)
+                    val start = if (d == null) blankItem(s) else Item(s.newId(), d.name, d.emoji, d.category, d.amount ?: 0.0, d.unit, today() + d.days, d.score, d.barcode, d.info)
                     step = Step.Barcode(start)
                 }
             }

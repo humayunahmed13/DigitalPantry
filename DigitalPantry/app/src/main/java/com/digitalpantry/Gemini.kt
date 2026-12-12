@@ -354,6 +354,23 @@ object Gemini {
         return true
     }
 
+    /** Reads a photo of a nutrition label / ingredients list into health details. */
+    suspend fun readLabel(ctx: Context, s: Store, uri: Uri, name: String): HealthInfo {
+        val img = withContext(Dispatchers.IO) { jpegBase64(ctx, uri) }
+        val prompt = """
+            This photo shows the packaging of "$name": a nutrition table and/or ingredients list. Read it and answer with JSON only:
+            {"name":"","brand":"","nutri":"a|b|c|d|e","nova":1,"additives":["e471"],"allergens":["milk"],"ingredients":"full ingredients text",
+            "kcal":0,"fat":0,"saturates":0,"sugars":0,"salt":0,"fibre":0,"protein":0}
+            Rules: nutrition values are per 100 g or 100 ml (convert if the label shows per serving); use null when not shown.
+            "additives" lists E-numbers in lower case (convert names like "sodium benzoate" to "e211").
+            "nutri" is your best estimate of the Nutri-Score grade from the values. "nova" is the NOVA processing group 1-4.
+            If the photo isn't a food label, answer {"error":"no label"}.
+        """.trimIndent()
+        val o = parseJson(ask(s, Kind.FAST, prompt, json = true, imageB64 = img))
+        if (o.has("error")) throw AiException("Couldn't find a food label in that photo.")
+        return HealthInfo.from(o.put("source", "Label photo").put("name", o.optString("name").ifBlank { name }))
+    }
+
     /** Writes the method for a recipe card. */
     suspend fun method(s: Store, r: Recipe): List<String> {
         val ings = r.ings.joinToString("; ") { it.name + (it.amount?.let { a -> " " + Units.show(a, it.unit) } ?: "") }
@@ -383,26 +400,5 @@ object Gemini {
                 )
             },
         )
-    }
-}
-
-/** Looks up a barcode on Open Food Facts (free, no key). */
-object FoodFacts {
-    suspend fun lookup(code: String): Draft? = withContext(Dispatchers.IO) {
-        runCatching {
-            val c = URL("https://world.openfoodfacts.org/api/v2/product/$code.json?fields=product_name,brands,quantity").openConnection() as HttpURLConnection
-            c.setRequestProperty("User-Agent", "DigitalPantry/2.0 (Android)")
-            c.connectTimeout = 15_000; c.readTimeout = 15_000
-            val text = c.inputStream.bufferedReader().use { it.readText() }
-            c.disconnect()
-            val o = JSONObject(text)
-            if (o.optInt("status") != 1) return@runCatching null
-            val p = o.getJSONObject("product")
-            val name = p.optString("product_name").trim().ifBlank { return@runCatching null }
-            val q = Regex("""([\d.,]+)\s*(kg|g|ml|cl|l)\b""", RegexOption.IGNORE_CASE).find(p.optString("quantity"))
-            val amt = q?.let { Units.norm(it.groupValues[1].replace(",", ".").toDoubleOrNull() ?: 0.0, it.groupValues[2]) }
-            val g = guess(name)
-            Draft(name, g.emoji, g.category, amt?.first?.takeIf { it > 0 }, amt?.second ?: "pcs", g.days, g.score, null, "g")
-        }.getOrNull()
     }
 }

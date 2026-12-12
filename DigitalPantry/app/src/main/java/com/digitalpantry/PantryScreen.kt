@@ -98,6 +98,7 @@ private fun ItemRow(item: Item, onClick: () -> Unit) {
                 Text(item.name, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
                 Text("${Units.show(item.amount, item.unit)} · ${item.category}", color = pal.muted, fontSize = 14.sp, maxLines = 1)
             }
+            if (item.health != null) { ScoreBadge(item.score, 30.dp); Spacer(Modifier.width(8.dp)) }
             ExpiryPill(item.exp)
         }
     }
@@ -118,6 +119,7 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
     var touched by remember { mutableStateOf(!isNew || start.name.isNotBlank()) }
     var useSome by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
+    var health by remember { mutableStateOf(false) }
 
     Popup(onDone, if (isNew) "Add food" else "Edit item") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -130,6 +132,20 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
                     if (g.category in listOf("Fruit & veg", "Bakery") && unit == "g" && amount.isBlank()) unit = "pcs"
                 }
             }, "What is it?", placeholder = "e.g. Butter")
+        }
+        if (!isNew) {
+            val live = s.item(start.id) ?: start
+            val h = live.health
+            Sticker(Modifier.fillMaxWidth(), radius = 14.dp, shadow = 3.dp, onClick = { health = true }) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (h != null) ScoreBadge(live.score, 40.dp) else EmojiBadge("🔍", 40.dp)
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text(if (h != null) "Health: ${HealthScore.verdict(live.score)}" else "Check how healthy it is", fontWeight = FontWeight.Bold)
+                        Text(if (h != null) "Nutrition, additives, allergens and better picks" else "Scan the barcode or snap the label", color = p.muted, fontSize = 13.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = p.muted)
+                }
+            }
         }
         Text("How much?", fontWeight = FontWeight.Bold)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -158,6 +174,7 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
             OutlineButton("+1", { exp += 1; touched = true }, small = true)
             OutlineButton("+7", { exp += 7; touched = true }, small = true)
         }
+        if (health) HealthPopup(s, start.id) { health = false }
         if (picking) DatePopup(exp, { picking = false }) { exp = it; touched = true; picking = false }
         if (!isNew) {
             Text("Used some?", fontWeight = FontWeight.Bold)
@@ -179,7 +196,8 @@ fun ItemEditor(s: Store, start: Item, isNew: Boolean, onDone: () -> Unit) {
                 val a = amount.toDoubleOrNull() ?: 1.0
                 if (!isNew && a <= 0.0) { s.remove(start); onDone(); return@PopButton }
                 val id = if (isNew) s.newId() else start.id
-                s.upsert(Item(id, name.trim(), emoji, cat, if (a <= 0) 1.0 else a, unit, exp, score))
+                // Start from the saved item so health details looked up while editing are kept.
+                s.upsert((s.item(start.id) ?: start).copy(id = id, name = name.trim(), emoji = emoji, category = cat, amount = if (a <= 0) 1.0 else a, unit = unit, exp = exp, score = (s.item(start.id) ?: start).health?.let { HealthScore.score(it) } ?: score))
                 onDone()
             }, icon = Icons.Rounded.Check)
         }
